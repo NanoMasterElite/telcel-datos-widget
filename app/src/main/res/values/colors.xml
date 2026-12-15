@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#090D16</color>
+    <color name="card_surface">#121A2B</color>
+    <color name="card_stroke">#22324F</color>
+    <color name="chip_surface">#1A253B</color>
+    <color name="chip_checked">#0F4C81</color>
+
+    <color name="widget_bg">#E60D1524</color>
+    <color name="widget_stroke">#4060A5FA</color>
+    <color name="widget_pill_bg">#2638BDF8</color>
+    <color name="widget_track">#24334C</color>
+
+    <color name="telcel_blue">#0072CE</color>
+    <color name="telcel_cyan">#38BDF8</color>
+    <color name="status_amber">#F59E0B</color>
+    <color name="status_red">#EF4444</color>
+    <color name="status_green">#22C55E</color>
+
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_muted">#64748B</color>
+</resources>

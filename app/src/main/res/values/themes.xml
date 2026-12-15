@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.TelcelDatos" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/telcel_cyan</item>
+        <item name="colorOnPrimary">#041524</item>
+        <item name="colorSecondary">@color/telcel_blue</item>
+        <item name="android:colorBackground">@color/bg_dark</item>
+        <item name="colorSurface">@color/card_surface</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="android:statusBarColor">@color/bg_dark</item>
+        <item name="android:navigationBarColor">@color/bg_dark</item>
+    </style>
+</resources>
