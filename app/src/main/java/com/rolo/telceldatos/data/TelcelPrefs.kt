@@ -12,6 +12,13 @@ import java.util.concurrent.TimeUnit
 
 class TelcelPrefs(context: Context) {
 
+    data class AnchorBaselineSnapshot(
+        val countableBytes: Long,
+        val trafficMobileBytes: Long?,
+        val trafficExcludedBytes: Long?,
+        val elapsedRealtimeMs: Long
+    )
+
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -38,6 +45,23 @@ class TelcelPrefs(context: Context) {
         val anchorTs = if (prefs.contains(KEY_ANCHOR_TIME)) {
             prefs.getLong(KEY_ANCHOR_TIME, -1L).takeIf { it > 0L }
         } else null
+        val baselineMatchesAnchor = anchorTs != null &&
+            prefs.getLong(KEY_ANCHOR_BASELINE_TIME, -1L) == anchorTs
+        val anchorBaseline = if (baselineMatchesAnchor && prefs.contains(KEY_ANCHOR_BASELINE)) {
+            prefs.getLong(KEY_ANCHOR_BASELINE, -1L).takeIf { it >= 0L }
+        } else null
+        val anchorTsMobile = if (baselineMatchesAnchor && prefs.contains(KEY_ANCHOR_TS_MOBILE)) {
+            prefs.getLong(KEY_ANCHOR_TS_MOBILE, -1L).takeIf { it >= 0L }
+        } else null
+        val anchorTsExcluded = if (baselineMatchesAnchor && prefs.contains(KEY_ANCHOR_TS_EXCLUDED)) {
+            prefs.getLong(KEY_ANCHOR_TS_EXCLUDED, -1L).takeIf { it >= 0L }
+        } else null
+        val anchorElapsedRt = if (baselineMatchesAnchor && prefs.contains(KEY_ANCHOR_ELAPSED_RT)) {
+            prefs.getLong(KEY_ANCHOR_ELAPSED_RT, -1L).takeIf { it >= 0L }
+        } else null
+        val anchorDetailed = if (anchorTs != null) {
+            prefs.getBoolean(KEY_ANCHOR_DETAILED, true)
+        } else true
         val sourceName = prefs.getString(KEY_SYNC_SOURCE, SyncSource.MANUAL_PLAN.name)
         val syncSource = runCatching { SyncSource.valueOf(sourceName ?: "") }
             .getOrDefault(SyncSource.MANUAL_PLAN)
@@ -53,11 +77,22 @@ class TelcelPrefs(context: Context) {
             syncSource = syncSource,
             lastSmsSnippet = prefs.getString(KEY_LAST_SMS_SNIPPET, null),
             lastSmsSender = prefs.getString(KEY_LAST_SMS_SENDER, null),
-            lastSmsTimeMs = prefs.getLong(KEY_LAST_SMS_TIME, 0L).takeIf { it > 0L }
+            lastSmsTimeMs = prefs.getLong(KEY_LAST_SMS_TIME, 0L).takeIf { it > 0L },
+            anchorBaselineCountableBytes = anchorBaseline,
+            anchorTrafficStatsMobileBytes = anchorTsMobile,
+            anchorTrafficStatsExcludedBytes = anchorTsExcluded,
+            anchorElapsedRealtimeMs = anchorElapsedRt,
+            anchorIsDetailed = anchorDetailed
         )
     }
 
     fun savePlan(plan: RechargePlan) {
+        val prevBaselineTime = prefs.getLong(KEY_ANCHOR_BASELINE_TIME, -1L)
+        val hasValidBaseline = plan.anchorRemainingBytes != null &&
+            plan.anchorTimestampMs != null &&
+            plan.anchorBaselineCountableBytes != null &&
+            (prevBaselineTime == -1L || prevBaselineTime == plan.anchorTimestampMs)
+
         prefs.edit().apply {
             putString(KEY_PLAN_NAME, plan.name)
             putInt(KEY_AMOUNT_MXN, plan.amountMxn)
@@ -67,9 +102,36 @@ class TelcelPrefs(context: Context) {
             if (plan.anchorRemainingBytes != null && plan.anchorTimestampMs != null) {
                 putLong(KEY_ANCHOR_REMAINING, plan.anchorRemainingBytes)
                 putLong(KEY_ANCHOR_TIME, plan.anchorTimestampMs)
+                putBoolean(KEY_ANCHOR_DETAILED, plan.anchorIsDetailed)
             } else {
                 remove(KEY_ANCHOR_REMAINING)
                 remove(KEY_ANCHOR_TIME)
+                remove(KEY_ANCHOR_DETAILED)
+            }
+            if (hasValidBaseline) {
+                putLong(KEY_ANCHOR_BASELINE, plan.anchorBaselineCountableBytes!!)
+                putLong(KEY_ANCHOR_BASELINE_TIME, plan.anchorTimestampMs!!)
+                if (plan.anchorTrafficStatsMobileBytes != null) {
+                    putLong(KEY_ANCHOR_TS_MOBILE, plan.anchorTrafficStatsMobileBytes)
+                } else {
+                    remove(KEY_ANCHOR_TS_MOBILE)
+                }
+                if (plan.anchorTrafficStatsExcludedBytes != null) {
+                    putLong(KEY_ANCHOR_TS_EXCLUDED, plan.anchorTrafficStatsExcludedBytes)
+                } else {
+                    remove(KEY_ANCHOR_TS_EXCLUDED)
+                }
+                if (plan.anchorElapsedRealtimeMs != null) {
+                    putLong(KEY_ANCHOR_ELAPSED_RT, plan.anchorElapsedRealtimeMs)
+                } else {
+                    remove(KEY_ANCHOR_ELAPSED_RT)
+                }
+            } else {
+                remove(KEY_ANCHOR_BASELINE)
+                remove(KEY_ANCHOR_BASELINE_TIME)
+                remove(KEY_ANCHOR_TS_MOBILE)
+                remove(KEY_ANCHOR_TS_EXCLUDED)
+                remove(KEY_ANCHOR_ELAPSED_RT)
             }
             putString(KEY_SYNC_SOURCE, plan.syncSource.name)
             if (plan.lastSmsSnippet != null) putString(KEY_LAST_SMS_SNIPPET, plan.lastSmsSnippet)
@@ -77,6 +139,38 @@ class TelcelPrefs(context: Context) {
             if (plan.lastSmsTimeMs != null) putLong(KEY_LAST_SMS_TIME, plan.lastSmsTimeMs)
             apply()
         }
+    }
+
+    fun attachBaselineToCurrentAnchor(baseline: AnchorBaselineSnapshot) {
+        val current = getActivePlan()
+        val anchorTs = current.anchorTimestampMs ?: return
+        prefs.edit().apply {
+            putLong(KEY_ANCHOR_BASELINE, baseline.countableBytes)
+            putLong(KEY_ANCHOR_BASELINE_TIME, anchorTs)
+            if (baseline.trafficMobileBytes != null) {
+                putLong(KEY_ANCHOR_TS_MOBILE, baseline.trafficMobileBytes)
+            } else {
+                remove(KEY_ANCHOR_TS_MOBILE)
+            }
+            if (baseline.trafficExcludedBytes != null) {
+                putLong(KEY_ANCHOR_TS_EXCLUDED, baseline.trafficExcludedBytes)
+            } else {
+                remove(KEY_ANCHOR_TS_EXCLUDED)
+            }
+            putLong(KEY_ANCHOR_ELAPSED_RT, baseline.elapsedRealtimeMs)
+            apply()
+        }
+    }
+
+    fun getCalibrationFactor(): Float =
+        prefs.getFloat(KEY_CALIBRATION_FACTOR, 1.0f).coerceIn(0.90f, 1.25f)
+
+    fun setCalibrationFactor(factor: Float) {
+        prefs.edit().putFloat(KEY_CALIBRATION_FACTOR, factor.coerceIn(0.90f, 1.25f)).apply()
+    }
+
+    fun resetCalibrationFactor() {
+        prefs.edit().remove(KEY_CALIBRATION_FACTOR).apply()
     }
 
     fun getUnlimitedWindows(): List<UnlimitedTimeWindow> {
@@ -134,7 +228,9 @@ class TelcelPrefs(context: Context) {
         totalBytes: Long,
         remainingBytes: Long,
         daysRemaining: Int? = null,
-        syncTimeMs: Long = System.currentTimeMillis()
+        syncTimeMs: Long = System.currentTimeMillis(),
+        baseline: AnchorBaselineSnapshot? = null,
+        isDetailed: Boolean = true
     ) {
         val current = getActivePlan()
         val safeTotal = maxOf(totalBytes, remainingBytes)
@@ -152,13 +248,19 @@ class TelcelPrefs(context: Context) {
             current.endTimeMs
         }
         setPreferredBytesForAmount(current.amountMxn, safeTotal)
+        prefs.edit().remove(KEY_ANCHOR_BASELINE_TIME).apply()
         savePlan(
             current.copy(
                 totalBytes = safeTotal,
                 endTimeMs = newEndMs,
                 anchorRemainingBytes = remainingBytes,
                 anchorTimestampMs = syncTimeMs,
-                syncSource = SyncSource.MI_TELCEL
+                syncSource = SyncSource.MI_TELCEL,
+                anchorBaselineCountableBytes = baseline?.countableBytes,
+                anchorTrafficStatsMobileBytes = baseline?.trafficMobileBytes,
+                anchorTrafficStatsExcludedBytes = baseline?.trafficExcludedBytes,
+                anchorElapsedRealtimeMs = baseline?.elapsedRealtimeMs,
+                anchorIsDetailed = isDetailed
             )
         )
     }
@@ -178,23 +280,39 @@ class TelcelPrefs(context: Context) {
             syncSource = SyncSource.MANUAL_PLAN,
             lastSmsSnippet = current.lastSmsSnippet,
             lastSmsSender = current.lastSmsSender,
-            lastSmsTimeMs = current.lastSmsTimeMs
+            lastSmsTimeMs = current.lastSmsTimeMs,
+            anchorBaselineCountableBytes = null,
+            anchorTrafficStatsMobileBytes = null,
+            anchorTrafficStatsExcludedBytes = null,
+            anchorElapsedRealtimeMs = null,
+            anchorIsDetailed = true
         )
         savePlan(plan)
         saveUnlimitedWindows(emptyList())
     }
 
-    fun applyManualCalibration(remainingBytes: Long, newExpiryMs: Long? = null) {
+    fun applyManualCalibration(
+        remainingBytes: Long,
+        newExpiryMs: Long? = null,
+        baseline: AnchorBaselineSnapshot? = null,
+        isDetailed: Boolean = true
+    ) {
         val current = getActivePlan()
         val now = System.currentTimeMillis()
         val adjustedTotal = maxOf(current.totalBytes, remainingBytes)
+        prefs.edit().remove(KEY_ANCHOR_BASELINE_TIME).apply()
         savePlan(
             current.copy(
                 totalBytes = adjustedTotal,
                 endTimeMs = newExpiryMs ?: current.endTimeMs,
                 anchorRemainingBytes = remainingBytes,
                 anchorTimestampMs = now,
-                syncSource = SyncSource.MANUAL_CALIBRATION
+                syncSource = SyncSource.MANUAL_CALIBRATION,
+                anchorBaselineCountableBytes = baseline?.countableBytes,
+                anchorTrafficStatsMobileBytes = baseline?.trafficMobileBytes,
+                anchorTrafficStatsExcludedBytes = baseline?.trafficExcludedBytes,
+                anchorElapsedRealtimeMs = baseline?.elapsedRealtimeMs,
+                anchorIsDetailed = isDetailed
             )
         )
     }
@@ -257,6 +375,13 @@ class TelcelPrefs(context: Context) {
         private const val KEY_END_TIME = "end_time"
         private const val KEY_ANCHOR_REMAINING = "anchor_remaining"
         private const val KEY_ANCHOR_TIME = "anchor_time"
+        private const val KEY_ANCHOR_BASELINE = "anchor_baseline"
+        private const val KEY_ANCHOR_BASELINE_TIME = "anchor_baseline_time"
+        private const val KEY_ANCHOR_TS_MOBILE = "anchor_ts_mobile"
+        private const val KEY_ANCHOR_TS_EXCLUDED = "anchor_ts_excluded"
+        private const val KEY_ANCHOR_ELAPSED_RT = "anchor_elapsed_rt"
+        private const val KEY_ANCHOR_DETAILED = "anchor_detailed"
+        private const val KEY_CALIBRATION_FACTOR = "calibration_factor"
         private const val KEY_SYNC_SOURCE = "sync_source"
         private const val KEY_LAST_SMS_SNIPPET = "last_sms_snippet"
         private const val KEY_LAST_SMS_SENDER = "last_sms_sender"

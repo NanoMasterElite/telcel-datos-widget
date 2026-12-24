@@ -18,6 +18,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.rolo.telceldatos.R
@@ -25,6 +27,7 @@ import com.rolo.telceldatos.data.DataUsageRepository
 import com.rolo.telceldatos.data.TelcelPrefs
 import com.rolo.telceldatos.data.TelcelSmsParser
 import com.rolo.telceldatos.databinding.ActivityMainBinding
+import com.rolo.telceldatos.databinding.SheetSettingsBinding
 import com.rolo.telceldatos.model.BYTES_PER_GB
 import com.rolo.telceldatos.model.RechargePlan
 import com.rolo.telceldatos.model.SmsParseResult
@@ -33,6 +36,9 @@ import com.rolo.telceldatos.model.TelcelCatalog
 import com.rolo.telceldatos.model.UsageSnapshot
 import com.rolo.telceldatos.widget.TelcelWidgetProvider
 import com.rolo.telceldatos.worker.WidgetSyncWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -69,9 +75,6 @@ class MainActivity : AppCompatActivity() {
         repository = DataUsageRepository(this)
         WidgetSyncWorker.schedule(this)
 
-        setupPresetChips()
-        setupDoubleDataSwitch()
-        setupSocialControls()
         setupActions()
 
         if (repository.hasSmsPermission()) {
@@ -80,7 +83,12 @@ class MainActivity : AppCompatActivity() {
                 active.lastSmsSender == "2890" ||
                 active.syncSource == SyncSource.SMS_RECHARGE
             if (shouldAutoScan) {
-                TelcelSmsParser.scanInbox(this, prefs, lookbackDays = 45L)
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        TelcelSmsParser.scanInbox(this@MainActivity, prefs, lookbackDays = 45L)
+                    }
+                    refreshUi()
+                }
             }
         }
     }
@@ -103,187 +111,59 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnGrantSms.setOnClickListener {
-            smsPermissionLauncher.launch(
-                arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS)
-            )
-        }
-
         binding.btnSyncMiTelcel.setOnClickListener {
             startActivity(Intent(this, MiTelcelSyncActivity::class.java))
-        }
-
-        binding.btnQuery333.setOnClickListener {
-            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:*133%23"))
-            try {
-                startActivity(dialIntent)
-            } catch (_: Exception) {
-                Toast.makeText(this, "No se pudo abrir el marcador para *133#", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        binding.btnScanSms.setOnClickListener {
-            if (!repository.hasSmsPermission()) {
-                smsPermissionLauncher.launch(
-                    arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS)
-                )
-            } else {
-                scanTelcelSms(showToast = true)
-            }
         }
 
         binding.btnCalibrate.setOnClickListener {
             showCalibrationDialog()
         }
 
-        binding.btnPinWidget.setOnClickListener {
-            requestPinWidget()
-        }
-
-        binding.btnCustomPlan.setOnClickListener {
-            showCustomPlanDialog()
+        binding.btnSettings.setOnClickListener {
+            showSettingsBottomSheet()
         }
 
         binding.btnRefreshTop.setOnClickListener {
-            if (repository.hasSmsPermission()) {
-                TelcelSmsParser.scanInbox(this, prefs, lookbackDays = 45L)
-            }
-            refreshUi()
-            Toast.makeText(this, "Consumo actualizado", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun setupPresetChips() {
-        binding.chipGroupPresets.removeAllViews()
-        for (preset in TelcelCatalog.presets) {
-            val chip = Chip(this).apply {
-                text = "${preset.title} (${preset.subtitle})"
-                isCheckable = false
-                setChipBackgroundColorResource(R.color.chip_surface)
-                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
-                setChipStrokeColorResource(R.color.card_stroke)
-                chipStrokeWidth = resources.displayMetrics.density * 1f
-                setOnClickListener {
-                    prefs.applyPreset(preset)
-                    refreshUi()
-                    Toast.makeText(
-                        context,
-                        "Recarga registrada: ${preset.title} (${preset.subtitle})",
-                        Toast.LENGTH_SHORT
-                    ).show()
+            lifecycleScope.launch {
+                val snapshot = withContext(Dispatchers.IO) {
+                    if (repository.hasSmsPermission()) {
+                        TelcelSmsParser.scanInbox(this@MainActivity, prefs, lookbackDays = 45L)
+                    }
+                    repository.getUsageSnapshot()
                 }
+                bindSnapshot(snapshot)
+                Toast.makeText(this@MainActivity, "Consumo actualizado", Toast.LENGTH_SHORT).show()
             }
-            binding.chipGroupPresets.addView(chip)
-        }
-    }
-
-    private fun setupDoubleDataSwitch() {
-        binding.switchDoubleData.isChecked = prefs.isDoubleDataEnabled()
-        binding.switchDoubleData.setOnCheckedChangeListener { _, isChecked ->
-            prefs.setDoubleDataEnabled(isChecked)
-            val current = prefs.getActivePlan()
-            val preset = TelcelCatalog.presetForAmount(current.amountMxn, doubleData = isChecked)
-            if (preset != null) {
-                val newTotal = (preset.totalGb * BYTES_PER_GB).toLong()
-                prefs.setPreferredBytesForAmount(current.amountMxn, newTotal)
-                if (current.syncSource == SyncSource.SMS_RECHARGE || current.syncSource == SyncSource.MANUAL_PLAN) {
-                    prefs.savePlan(current.copy(totalBytes = newTotal))
-                }
-            }
-            refreshUi()
-            Toast.makeText(
-                this,
-                if (isChecked) "Doble de Gigas (2×) activado" else "Doble de Gigas desactivado (cuota base)",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
-
-    private fun setupSocialControls() {
-        binding.switchExcludeSocial.isChecked = prefs.isExcludeUnlimitedSocialEnabled()
-        binding.switchExcludeSocial.setOnCheckedChangeListener { _, isChecked ->
-            prefs.setExcludeUnlimitedSocialEnabled(isChecked)
-            binding.chipGroupSocial.visibility = if (isChecked) View.VISIBLE else View.GONE
-            refreshUi()
-        }
-
-        binding.chipGroupSocial.visibility =
-            if (prefs.isExcludeUnlimitedSocialEnabled()) View.VISIBLE else View.GONE
-
-        val enabledIds = prefs.getEnabledSocialIds().toMutableSet()
-        binding.chipGroupSocial.removeAllViews()
-        for (option in TelcelCatalog.defaultSocialApps) {
-            val chip = Chip(this).apply {
-                text = option.displayName
-                isCheckable = true
-                isChecked = option.id in enabledIds
-                setChipBackgroundColorResource(R.color.chip_selector_bg)
-                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
-                setOnCheckedChangeListener { _, checked ->
-                    val current = prefs.getEnabledSocialIds().toMutableSet()
-                    if (checked) current.add(option.id) else current.remove(option.id)
-                    prefs.setEnabledSocialIds(current)
-                    refreshUi()
-                }
-            }
-            binding.chipGroupSocial.addView(chip)
-        }
-    }
-
-    private fun scanTelcelSms(showToast: Boolean) {
-        val result = TelcelSmsParser.scanInbox(this, prefs, lookbackDays = 45L)
-        refreshUi()
-        if (showToast) {
-            val msg = when (result) {
-                is SmsParseResult.RechargeDetected ->
-                    "Recarga detectada: ${result.planName} (${DataUsageRepository.formatBytes(result.totalBytes)})"
-                is SmsParseResult.BalanceDetected ->
-                    "Saldo SMS calibrado: ${DataUsageRepository.formatBytes(result.remainingBytes)} disponibles"
-                is SmsParseResult.PercentAlertDetected ->
-                    "Alerta SMS detectada: ${result.consumedPercent}% consumido"
-                is SmsParseResult.UnlimitedTimeActivated ->
-                    "Internet por tiempo detectado (${result.durationHours}h ilimitadas excluidas)"
-                is SmsParseResult.UnlimitedTimeExpired ->
-                    "Fin de Internet por tiempo registrado"
-                null -> "No se encontraron SMS recientes de Telcel (45 días)"
-            }
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         }
     }
 
     private fun refreshUi() {
-        val snapshot = repository.getUsageSnapshot()
+        lifecycleScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                repository.getUsageSnapshot()
+            }
+            bindSnapshot(snapshot)
+        }
+    }
+
+    private fun bindSnapshot(snapshot: UsageSnapshot) {
         bindPermissionsCard(snapshot)
         bindHeroCard(snapshot)
         bindTopApps(snapshot)
-        bindLastSms(snapshot)
-        TelcelWidgetProvider.updateAllWidgets(this)
+        TelcelWidgetProvider.updateAllWidgets(this, snapshot)
     }
 
     private fun bindPermissionsCard(s: UsageSnapshot) {
-        val needsUsage = !s.hasUsagePermission
-        val needsSms = !s.hasSmsPermission
-
-        binding.cardPermissions.visibility = if (needsUsage || needsSms) View.VISIBLE else View.GONE
-        binding.btnGrantUsage.visibility = if (needsUsage) View.VISIBLE else View.GONE
-        binding.btnGrantSms.visibility = if (needsSms) View.VISIBLE else View.GONE
-
-        binding.tvPermissionsHint.text = when {
-            needsUsage && needsSms ->
-                "Activa ambos permisos para medir tu consumo real y detectar tus SMS de Telcel automáticamente."
-            needsUsage ->
-                "Falta activar \"Acceso a datos de uso\" para contar tus MB/GB reales de datos móviles."
-            else ->
-                "Opcional: activa permiso de SMS para detectar tus recargas y alertas de Telcel automáticamente."
-        }
+        binding.cardPermissions.visibility = if (s.hasUsagePermission) View.GONE else View.VISIBLE
     }
 
     private fun bindHeroCard(s: UsageSnapshot) {
         binding.tvHeroPlan.text = s.plan.name
         binding.tvHeroSource.text = s.plan.syncSource.label
         binding.tvHeroRemaining.text = DataUsageRepository.formatBytes(s.remainingBytes)
+        val approxPrefix = if (s.isAnchorApproximate) "~" else ""
         binding.tvHeroUsedTotal.text =
-            "Usados ${DataUsageRepository.formatBytes(s.countableUsedBytes)} de ${DataUsageRepository.formatBytes(s.totalBytes)}"
+            "${approxPrefix}Usados ${DataUsageRepository.formatBytes(s.countableUsedBytes)} de ${DataUsageRepository.formatBytes(s.totalBytes)} · ${s.remainingPercent}%"
 
         binding.progressHero.progress = s.remainingPercent
         val indicatorColor = when {
@@ -293,34 +173,36 @@ class MainActivity : AppCompatActivity() {
         }
         binding.progressHero.setIndicatorColor(ContextCompat.getColor(this, indicatorColor))
 
+        binding.tvHeroToday.text = DataUsageRepository.formatBytes(s.todayCountableBytes)
+
+        binding.tvHeroDaily.text = when {
+            s.isUnlimitedTimeActiveNow -> "Ilimitado"
+            s.isExpired -> "Vencido"
+            else -> "${DataUsageRepository.formatBytes(s.dailyAllowanceBytes)}/d"
+        }
+
         val dateFmt = SimpleDateFormat("dd MMM", Locale("es", "MX"))
         val expiryDateStr = dateFmt.format(Date(s.plan.endTimeMs))
         binding.tvHeroDays.text = when {
-            s.isExpired -> "Vencido ($expiryDateStr)"
-            s.daysRemaining == 0 -> "Hoy vence (${s.hoursRemaining.coerceAtLeast(1)}h) · $expiryDateStr"
-            s.daysRemaining == 1 -> "1 día · vence $expiryDateStr"
-            else -> "${s.daysRemaining} días · vence $expiryDateStr"
+            s.isExpired -> "Vencido"
+            s.daysRemaining == 0 -> "${s.hoursRemaining.coerceAtLeast(1)}h · $expiryDateStr"
+            s.daysRemaining == 1 -> "1 día · $expiryDateStr"
+            else -> "${s.daysRemaining}d · $expiryDateStr"
         }
+    }
 
-        binding.tvHeroDaily.text = if (!s.isExpired) {
-            "Presupuesto diario: ${DataUsageRepository.formatBytes(s.dailyAllowanceBytes)}/día"
-        } else {
-            "Renueva o registra tu recarga"
-        }
-
+    private fun bindTopApps(s: UsageSnapshot) {
         val socialLine = if (s.excludeUnlimitedEnabled) {
             "Redes ilimitadas excluidas: ${DataUsageRepository.formatBytes(s.unlimitedSocialBytes)}"
         } else {
             "Contando todas las apps (incluye redes sociales)"
         }
-        binding.tvHeroSocial.text = if (s.unlimitedWindowCount > 0) {
-            "$socialLine\nInternet por tiempo excluido (${s.unlimitedWindowCount}): ${DataUsageRepository.formatBytes(s.unlimitedTimeBytes)}"
+        binding.tvTopAppsSubtitle.text = if (s.unlimitedWindowCount > 0) {
+            "$socialLine · Tiempo ilim.: ${DataUsageRepository.formatBytes(s.unlimitedTimeBytes)}"
         } else {
             socialLine
         }
-    }
 
-    private fun bindTopApps(s: UsageSnapshot) {
         binding.containerTopApps.removeAllViews()
         if (!s.hasUsagePermission) {
             val tv = TextView(this).apply {
@@ -352,17 +234,170 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun bindLastSms(s: UsageSnapshot) {
-        val snippet = s.plan.lastSmsSnippet
-        if (snippet.isNullOrBlank()) {
-            binding.cardLastSms.visibility = View.GONE
-            return
+    private fun showSettingsBottomSheet() {
+        val dialog = BottomSheetDialog(this)
+        val sheet = SheetSettingsBinding.inflate(layoutInflater)
+        dialog.setContentView(sheet.root)
+
+        // Quick tools
+        sheet.btnPinWidget.setOnClickListener {
+            dialog.dismiss()
+            requestPinWidget()
         }
-        binding.cardLastSms.visibility = View.VISIBLE
-        val timeFmt = SimpleDateFormat("dd MMM HH:mm", Locale("es", "MX"))
-        val ts = s.plan.lastSmsTimeMs?.let { timeFmt.format(Date(it)) } ?: ""
-        binding.tvLastSmsMeta.text = "De ${s.plan.lastSmsSender ?: "Telcel"} · $ts"
-        binding.tvLastSmsBody.text = snippet
+
+        sheet.btnScanSms.text = if (repository.hasSmsPermission()) "Escanear SMS" else "Activar SMS"
+        sheet.btnScanSms.setOnClickListener {
+            dialog.dismiss()
+            if (!repository.hasSmsPermission()) {
+                smsPermissionLauncher.launch(
+                    arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS)
+                )
+            } else {
+                scanTelcelSms(showToast = true)
+            }
+        }
+
+        sheet.btnQuery333.setOnClickListener {
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:*133%23"))
+            try {
+                startActivity(dialIntent)
+            } catch (_: Exception) {
+                Toast.makeText(this, "No se pudo abrir el marcador para *133#", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        sheet.btnCustomPlan.setOnClickListener {
+            dialog.dismiss()
+            showCustomPlanDialog()
+        }
+
+        // Double Data switch
+        sheet.switchDoubleData.isChecked = prefs.isDoubleDataEnabled()
+        sheet.switchDoubleData.setOnCheckedChangeListener { _, isChecked ->
+            prefs.setDoubleDataEnabled(isChecked)
+            val current = prefs.getActivePlan()
+            val preset = TelcelCatalog.presetForAmount(current.amountMxn, doubleData = isChecked)
+            if (preset != null) {
+                val newTotal = (preset.totalGb * BYTES_PER_GB).toLong()
+                prefs.setPreferredBytesForAmount(current.amountMxn, newTotal)
+                if (current.syncSource == SyncSource.SMS_RECHARGE || current.syncSource == SyncSource.MANUAL_PLAN) {
+                    prefs.savePlan(current.copy(totalBytes = newTotal))
+                }
+            }
+            refreshUi()
+            Toast.makeText(
+                this,
+                if (isChecked) "Doble de Gigas (2×) activado" else "Doble de Gigas desactivado (cuota base)",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        // Preset chips
+        sheet.chipGroupPresets.removeAllViews()
+        for (preset in TelcelCatalog.presets) {
+            val chip = Chip(this).apply {
+                text = "${preset.title} (${preset.subtitle})"
+                isCheckable = false
+                setChipBackgroundColorResource(R.color.chip_surface)
+                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                setChipStrokeColorResource(R.color.card_stroke)
+                chipStrokeWidth = resources.displayMetrics.density * 1f
+                setOnClickListener {
+                    prefs.applyPreset(preset)
+                    refreshUi()
+                    Toast.makeText(
+                        context,
+                        "Recarga registrada: ${preset.title} (${preset.subtitle})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    dialog.dismiss()
+                }
+            }
+            sheet.chipGroupPresets.addView(chip)
+        }
+
+        // Social exclusion controls
+        sheet.switchExcludeSocial.isChecked = prefs.isExcludeUnlimitedSocialEnabled()
+        sheet.chipGroupSocial.visibility =
+            if (prefs.isExcludeUnlimitedSocialEnabled()) View.VISIBLE else View.GONE
+        sheet.switchExcludeSocial.setOnCheckedChangeListener { _, isChecked ->
+            prefs.setExcludeUnlimitedSocialEnabled(isChecked)
+            sheet.chipGroupSocial.visibility = if (isChecked) View.VISIBLE else View.GONE
+            refreshUi()
+        }
+
+        val enabledIds = prefs.getEnabledSocialIds().toMutableSet()
+        sheet.chipGroupSocial.removeAllViews()
+        for (option in TelcelCatalog.defaultSocialApps) {
+            val chip = Chip(this).apply {
+                text = option.displayName
+                isCheckable = true
+                isChecked = option.id in enabledIds
+                setChipBackgroundColorResource(R.color.chip_selector_bg)
+                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                setOnCheckedChangeListener { _, checked ->
+                    val current = prefs.getEnabledSocialIds().toMutableSet()
+                    if (checked) current.add(option.id) else current.remove(option.id)
+                    prefs.setEnabledSocialIds(current)
+                    refreshUi()
+                }
+            }
+            sheet.chipGroupSocial.addView(chip)
+        }
+
+        // Calibration factor display & reset
+        fun updateCalibrationLabel() {
+            val factor = prefs.getCalibrationFactor()
+            sheet.tvCalibrationInfo.text = String.format(Locale.US, "Ajuste automático: %.2f×", factor)
+            sheet.btnResetCalibration.isEnabled = kotlin.math.abs(factor - 1.0f) >= 0.005f
+        }
+        updateCalibrationLabel()
+        sheet.btnResetCalibration.setOnClickListener {
+            prefs.resetCalibrationFactor()
+            updateCalibrationLabel()
+            refreshUi()
+            Toast.makeText(this, "Ajuste automático restablecido a 1.00×", Toast.LENGTH_SHORT).show()
+        }
+
+        // Last Telcel SMS diagnostics
+        val plan = prefs.getActivePlan()
+        val snippet = plan.lastSmsSnippet
+        if (snippet.isNullOrBlank()) {
+            sheet.sectionLastSms.visibility = View.GONE
+        } else {
+            sheet.sectionLastSms.visibility = View.VISIBLE
+            val timeFmt = SimpleDateFormat("dd MMM HH:mm", Locale("es", "MX"))
+            val ts = plan.lastSmsTimeMs?.let { timeFmt.format(Date(it)) } ?: ""
+            sheet.tvLastSmsMeta.text = "De ${plan.lastSmsSender ?: "Telcel"} · $ts"
+            sheet.tvLastSmsBody.text = snippet
+        }
+
+        dialog.show()
+    }
+
+    private fun scanTelcelSms(showToast: Boolean) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                TelcelSmsParser.scanInbox(this@MainActivity, prefs, lookbackDays = 45L)
+            }
+            refreshUi()
+            if (showToast) {
+                val msg = when (result) {
+                    is SmsParseResult.RechargeDetected ->
+                        "Recarga detectada: ${result.planName} (${DataUsageRepository.formatBytes(result.totalBytes)})"
+                    is SmsParseResult.BalanceDetected ->
+                        "Saldo SMS calibrado: ${DataUsageRepository.formatBytes(result.remainingBytes)} disponibles"
+                    is SmsParseResult.PercentAlertDetected ->
+                        "Alerta SMS detectada: ${result.consumedPercent}% consumido"
+                    is SmsParseResult.UnlimitedTimeActivated ->
+                        "Internet por tiempo detectado (${result.durationHours}h ilimitadas excluidas)"
+                    is SmsParseResult.UnlimitedTimeExpired ->
+                        "Fin de Internet por tiempo registrado"
+                    null -> "No se encontraron SMS recientes de Telcel (45 días)"
+                }
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun showCalibrationDialog() {
@@ -395,9 +430,18 @@ class MainActivity : AppCompatActivity() {
                 val newExpiry = days?.takeIf { it > 0 }?.let {
                     System.currentTimeMillis() + TimeUnit.DAYS.toMillis(it.toLong())
                 }
-                prefs.applyManualCalibration((gb * BYTES_PER_GB).toLong(), newExpiry)
-                refreshUi()
-                Toast.makeText(this, "Saldo calibrado a %.2f GB".format(Locale.US, gb), Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    val snapshot = withContext(Dispatchers.IO) {
+                        repository.recordManualCalibration((gb * BYTES_PER_GB).toLong(), newExpiry)
+                        repository.getUsageSnapshot()
+                    }
+                    bindSnapshot(snapshot)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Saldo calibrado a %.2f GB".format(Locale.US, gb),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
             .setNegativeButton("Cancelar", null)
             .show()

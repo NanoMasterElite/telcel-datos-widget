@@ -7,17 +7,21 @@ import android.app.usage.NetworkStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.TrafficStats
 import android.os.Build
 import android.os.Process
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.rolo.telceldatos.model.AppUsageItem
 import com.rolo.telceldatos.model.BYTES_PER_GB
+import com.rolo.telceldatos.model.BYTES_PER_KB
 import com.rolo.telceldatos.model.BYTES_PER_MB
+import com.rolo.telceldatos.model.RechargePlan
 import com.rolo.telceldatos.model.UnlimitedTimeWindow
 import com.rolo.telceldatos.model.UsageSnapshot
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.math.ceil
 import kotlin.math.roundToLong
 
 class DataUsageRepository(private val context: Context) {
@@ -53,54 +57,105 @@ class DataUsageRepository(private val context: Context) {
     fun getUsageSnapshot(): UsageSnapshot {
         val plan = prefs.getActivePlan()
         val now = System.currentTimeMillis()
+        val elapsedRt = SystemClock.elapsedRealtime()
         val hasUsage = hasUsageStatsPermission()
         val hasSms = hasSmsPermission()
         val excludeSocialEnabled = prefs.isExcludeUnlimitedSocialEnabled()
         val excludedPackages = prefs.getExcludedPackages()
+        val calibrationFactor = prefs.getCalibrationFactor()
+
         val unlimitedWindows = prefs.getUnlimitedWindows()
             .filter { it.endMs > plan.startTimeMs && it.startMs < now }
         val isUnlimitedActiveNow = unlimitedWindows.any { now in it.startMs..it.endMs }
 
-        val cycleStats = if (hasUsage) {
-            queryMobileUsage(plan.startTimeMs, now, excludedPackages, unlimitedWindows)
-        } else {
-            MobileStatsResult(0L, 0L, 0L, emptyList())
-        }
-
-        val startOfTodayMs = java.util.Calendar.getInstance().apply {
+        val startOfTodayMs = Calendar.getInstance().apply {
             timeInMillis = now
-            set(java.util.Calendar.HOUR_OF_DAY, 0)
-            set(java.util.Calendar.MINUTE, 0)
-            set(java.util.Calendar.SECOND, 0)
-            set(java.util.Calendar.MILLISECOND, 0)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
         }.timeInMillis
         val todayQueryStart = maxOf(startOfTodayMs, plan.startTimeMs)
-        val todayStats = if (hasUsage) {
-            queryMobileUsage(todayQueryStart, now, excludedPackages, unlimitedWindows)
+
+        val hasAnchorInCycle = plan.anchorRemainingBytes != null &&
+            plan.anchorTimestampMs != null &&
+            plan.anchorTimestampMs >= plan.startTimeMs
+        val needsFallbackAnchorRange = hasAnchorInCycle && plan.anchorBaselineCountableBytes == null
+
+        val pass = if (hasUsage) {
+            queryMobileUsageSinglePass(
+                cycleStartMs = plan.startTimeMs,
+                todayStartMs = todayQueryStart,
+                fallbackAnchorStartMs = if (needsFallbackAnchorRange) plan.anchorTimestampMs else null,
+                endMs = now,
+                excludedPackages = excludedPackages,
+                unlimitedWindows = unlimitedWindows,
+                isUnlimitedActiveNow = isUnlimitedActiveNow
+            )
         } else {
-            MobileStatsResult(0L, 0L, 0L, emptyList())
+            SinglePassResult.EMPTY
+        }
+
+        val (currentTsMobile, currentTsExcluded) = if (hasUsage && hasAnchorInCycle) {
+            captureTrafficStatsSnapshot(excludedPackages)
+        } else {
+            null to null
+        }
+
+        val hasUnlimitedAfterAnchor = hasAnchorInCycle &&
+            unlimitedWindows.any { it.endMs > (plan.anchorTimestampMs ?: Long.MAX_VALUE) }
+
+        val rawSinceAnchor = if (hasAnchorInCycle) {
+            UsageMath.computeSinceAnchorRawBytes(
+                currentCycleCountable = pass.cycleCountableReconciled,
+                anchorBaselineCountable = plan.anchorBaselineCountableBytes,
+                fallbackRangeCountable = pass.fallbackAnchorCountableBytes,
+                anchorTsMobile = plan.anchorTrafficStatsMobileBytes,
+                anchorTsExcluded = plan.anchorTrafficStatsExcludedBytes,
+                anchorElapsedRt = plan.anchorElapsedRealtimeMs,
+                currentTsMobile = currentTsMobile,
+                currentTsExcluded = currentTsExcluded,
+                currentElapsedRt = elapsedRt,
+                hasUnlimitedWindowAfterAnchor = hasUnlimitedAfterAnchor
+            )
+        } else {
+            0L
         }
 
         val remainingBytes: Long
         val effectiveUsedBytes: Long
-        if (plan.anchorRemainingBytes != null && plan.anchorTimestampMs != null && plan.anchorTimestampMs >= plan.startTimeMs) {
-            val sinceAnchorStats = if (hasUsage) {
-                queryMobileUsage(plan.anchorTimestampMs, now, excludedPackages, unlimitedWindows)
-            } else {
-                MobileStatsResult(0L, 0L, 0L, emptyList())
-            }
-            remainingBytes = (plan.anchorRemainingBytes - sinceAnchorStats.countableBytes).coerceAtLeast(0L)
+        if (hasAnchorInCycle) {
+            val calibratedSinceAnchor = UsageMath.applyCalibrationFactor(rawSinceAnchor, calibrationFactor)
+            remainingBytes = (plan.anchorRemainingBytes!! - calibratedSinceAnchor).coerceAtLeast(0L)
             effectiveUsedBytes = (plan.totalBytes - remainingBytes).coerceAtLeast(0L)
         } else {
-            effectiveUsedBytes = cycleStats.countableBytes
+            effectiveUsedBytes = UsageMath.applyCalibrationFactor(pass.cycleCountableReconciled, calibrationFactor)
             remainingBytes = (plan.totalBytes - effectiveUsedBytes).coerceAtLeast(0L)
+        }
+
+        val todayNsmCountable = UsageMath.applyCalibrationFactor(pass.todayCountableReconciled, calibrationFactor)
+        val todayCountableBytes = if (
+            hasAnchorInCycle &&
+            plan.anchorTimestampMs!! >= todayQueryStart &&
+            !hasUnlimitedAfterAnchor
+        ) {
+            val tsTodayDelta = UsageMath.computeTrafficStatsCountableDelta(
+                anchorTsMobile = plan.anchorTrafficStatsMobileBytes,
+                anchorTsExcluded = plan.anchorTrafficStatsExcludedBytes,
+                anchorElapsedRt = plan.anchorElapsedRealtimeMs,
+                currentTsMobile = currentTsMobile,
+                currentTsExcluded = currentTsExcluded,
+                currentElapsedRt = elapsedRt
+            ) ?: 0L
+            maxOf(todayNsmCountable, UsageMath.applyCalibrationFactor(tsTodayDelta, calibrationFactor))
+        } else {
+            todayNsmCountable
         }
 
         val totalBytes = plan.totalBytes.coerceAtLeast(1L)
         val remainingPercent = ((remainingBytes.toDouble() / totalBytes.toDouble()) * 100.0)
             .toInt()
             .coerceIn(0, 100)
-        val usedPercent = (100 - remainingPercent).coerceIn(0, 100)
 
         val msLeft = (plan.endTimeMs - now).coerceAtLeast(0L)
         val isExpired = msLeft == 0L
@@ -115,52 +170,207 @@ class DataUsageRepository(private val context: Context) {
             hasUsagePermission = hasUsage,
             hasSmsPermission = hasSms,
             countableUsedBytes = effectiveUsedBytes,
-            todayCountableBytes = todayStats.countableBytes,
-            unlimitedSocialBytes = cycleStats.excludedSocialBytes,
-            unlimitedTimeBytes = cycleStats.excludedTimeBytes,
+            todayCountableBytes = todayCountableBytes,
+            unlimitedSocialBytes = pass.cycleExcludedSocialBytes,
+            unlimitedTimeBytes = pass.cycleExcludedTimeBytes,
             unlimitedWindowCount = unlimitedWindows.size,
             isUnlimitedTimeActiveNow = isUnlimitedActiveNow,
             remainingBytes = remainingBytes,
             totalBytes = plan.totalBytes,
-            usedPercent = usedPercent,
             remainingPercent = remainingPercent,
             daysRemaining = daysRemaining,
             hoursRemaining = hoursRemaining,
             dailyAllowanceBytes = dailyAllowanceBytes,
             isExpired = isExpired,
             excludeUnlimitedEnabled = excludeSocialEnabled,
-            topApps = cycleStats.topApps.take(6),
-            topCountableApp = cycleStats.topApps.firstOrNull { !it.isExcludedSocial },
-            updatedAtMs = now
+            topApps = pass.topApps.take(6),
+            updatedAtMs = now,
+            calibrationFactor = calibrationFactor,
+            isAnchorApproximate = hasAnchorInCycle && !plan.anchorIsDetailed
         )
     }
 
-    private data class MobileStatsResult(
-        val countableBytes: Long,
-        val excludedSocialBytes: Long,
-        val excludedTimeBytes: Long,
+    fun recordMiTelcelSync(
+        totalBytes: Long,
+        remainingBytes: Long,
+        daysRemaining: Int?,
+        isDetailed: Boolean
+    ) {
+        val current = prefs.getActivePlan()
+        val now = System.currentTimeMillis()
+        val baseline = captureCurrentBaseline(current, now)
+        maybeUpdateCalibrationFactor(
+            current = current,
+            newRemainingBytes = remainingBytes,
+            newBaselineCountable = baseline?.countableBytes,
+            newIsDetailed = isDetailed
+        )
+        prefs.applyMiTelcelSync(
+            totalBytes = totalBytes,
+            remainingBytes = remainingBytes,
+            daysRemaining = daysRemaining,
+            syncTimeMs = now,
+            baseline = baseline,
+            isDetailed = isDetailed
+        )
+    }
+
+    fun recordManualCalibration(
+        remainingBytes: Long,
+        newExpiryMs: Long?
+    ) {
+        val current = prefs.getActivePlan()
+        val now = System.currentTimeMillis()
+        val baseline = captureCurrentBaseline(current, now)
+        maybeUpdateCalibrationFactor(
+            current = current,
+            newRemainingBytes = remainingBytes,
+            newBaselineCountable = baseline?.countableBytes,
+            newIsDetailed = true
+        )
+        prefs.applyManualCalibration(
+            remainingBytes = remainingBytes,
+            newExpiryMs = newExpiryMs,
+            baseline = baseline,
+            isDetailed = true
+        )
+    }
+
+    fun attachLiveBaselineToCurrentAnchor() {
+        if (!hasUsageStatsPermission()) return
+        val current = prefs.getActivePlan()
+        if (current.anchorRemainingBytes == null || current.anchorTimestampMs == null) return
+        val baseline = captureCurrentBaseline(current, System.currentTimeMillis()) ?: return
+        prefs.attachBaselineToCurrentAnchor(baseline)
+    }
+
+    private fun maybeUpdateCalibrationFactor(
+        current: RechargePlan,
+        newRemainingBytes: Long,
+        newBaselineCountable: Long?,
+        newIsDetailed: Boolean
+    ) {
+        val prevBaseline = current.anchorBaselineCountableBytes ?: return
+        val prevTs = current.anchorTimestampMs ?: return
+        if (prevTs < current.startTimeMs || newBaselineCountable == null) return
+
+        val localRawDelta = (newBaselineCountable - prevBaseline).coerceAtLeast(0L)
+        val oldFactor = prefs.getCalibrationFactor()
+        val updated = UsageMath.updateCalibrationFactor(
+            oldFactor = oldFactor,
+            previousAnchorRemaining = current.anchorRemainingBytes,
+            newRemainingBytes = newRemainingBytes,
+            localRawDeltaSincePrevAnchor = localRawDelta,
+            bothDetailed = current.anchorIsDetailed && newIsDetailed
+        )
+        if (updated != oldFactor) {
+            prefs.setCalibrationFactor(updated)
+        }
+    }
+
+    private fun captureCurrentBaseline(plan: RechargePlan, nowMs: Long): TelcelPrefs.AnchorBaselineSnapshot? {
+        if (!hasUsageStatsPermission()) return null
+        val excludedPackages = prefs.getExcludedPackages()
+        val unlimitedWindows = prefs.getUnlimitedWindows()
+            .filter { it.endMs > plan.startTimeMs && it.startMs < nowMs }
+        val isUnlimitedNow = unlimitedWindows.any { nowMs in it.startMs..it.endMs }
+        val pass = queryMobileUsageSinglePass(
+            cycleStartMs = plan.startTimeMs,
+            todayStartMs = nowMs,
+            fallbackAnchorStartMs = null,
+            endMs = nowMs,
+            excludedPackages = excludedPackages,
+            unlimitedWindows = unlimitedWindows,
+            isUnlimitedActiveNow = isUnlimitedNow
+        )
+        val (tsMobile, tsExcluded) = captureTrafficStatsSnapshot(excludedPackages)
+        return TelcelPrefs.AnchorBaselineSnapshot(
+            countableBytes = pass.cycleCountableReconciled,
+            trafficMobileBytes = tsMobile,
+            trafficExcludedBytes = tsExcluded,
+            elapsedRealtimeMs = SystemClock.elapsedRealtime()
+        )
+    }
+
+    private fun captureTrafficStatsSnapshot(excludedPackages: Set<String>): Pair<Long?, Long?> {
+        val mobileRx = TrafficStats.getMobileRxBytes()
+        val mobileTx = TrafficStats.getMobileTxBytes()
+        if (mobileRx < 0L || mobileTx < 0L) {
+            return null to null
+        }
+        val mobileTotal = mobileRx + mobileTx
+
+        if (excludedPackages.isEmpty()) {
+            return mobileTotal to 0L
+        }
+
+        val pm = context.packageManager
+        val seenUids = HashSet<Int>()
+        var excludedSum = 0L
+        var anyUnsupported = false
+        for (pkg in excludedPackages) {
+            val uid = try {
+                pm.getApplicationInfo(pkg, 0).uid
+            } catch (_: PackageManager.NameNotFoundException) {
+                continue
+            }
+            if (!seenUids.add(uid)) continue
+            val uRx = TrafficStats.getUidRxBytes(uid)
+            val uTx = TrafficStats.getUidTxBytes(uid)
+            if (uRx < 0L || uTx < 0L) {
+                anyUnsupported = true
+                continue
+            }
+            excludedSum += (uRx + uTx)
+        }
+        return mobileTotal to (if (anyUnsupported && excludedSum == 0L) null else excludedSum)
+    }
+
+    private data class SinglePassResult(
+        val cycleCountableReconciled: Long,
+        val cycleExcludedSocialBytes: Long,
+        val cycleExcludedTimeBytes: Long,
+        val todayCountableReconciled: Long,
+        val fallbackAnchorCountableBytes: Long,
         val topApps: List<AppUsageItem>
-    )
+    ) {
+        companion object {
+            val EMPTY = SinglePassResult(0L, 0L, 0L, 0L, 0L, emptyList())
+        }
+    }
 
     @Suppress("DEPRECATION")
-    private fun queryMobileUsage(
-        startMs: Long,
+    private fun queryMobileUsageSinglePass(
+        cycleStartMs: Long,
+        todayStartMs: Long,
+        fallbackAnchorStartMs: Long?,
         endMs: Long,
         excludedPackages: Set<String>,
-        unlimitedWindows: List<UnlimitedTimeWindow>
-    ): MobileStatsResult {
-        if (endMs <= startMs) return MobileStatsResult(0L, 0L, 0L, emptyList())
+        unlimitedWindows: List<UnlimitedTimeWindow>,
+        isUnlimitedActiveNow: Boolean
+    ): SinglePassResult {
+        if (endMs <= cycleStartMs) return SinglePassResult.EMPTY
         val statsManager = context.getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
         val pm = context.packageManager
+
         val countableByUid = HashMap<Int, Long>()
         val socialByUid = HashMap<Int, Long>()
-        var totalExcludedTime = 0L
+        val uidExcludedCache = HashMap<Int, Boolean>()
+
+        var cycleExcludedTime = 0L
+        var todayCountableRaw = 0L
+        var todaySocialRaw = 0L
+        var todayExcludedTime = 0L
+        var fallbackAnchorCountable = 0L
+
+        val safeTodayStart = maxOf(todayStartMs, cycleStartMs)
+        val safeAnchorStart = fallbackAnchorStartMs?.let { maxOf(it, cycleStartMs) }
 
         try {
             val networkStats = statsManager.queryDetails(
                 ConnectivityManager.TYPE_MOBILE,
                 null,
-                startMs,
+                cycleStartMs,
                 endMs
             )
             val bucket = NetworkStats.Bucket()
@@ -173,49 +383,81 @@ class DataUsageRepository(private val context: Context) {
                 val bEnd = bucket.endTimeStamp
                 val bDuration = (bEnd - bStart).coerceAtLeast(1L)
 
-                // Clamp bucket proportionally to [startMs, endMs]
-                val clampedStart = maxOf(bStart, startMs)
-                val clampedEnd = minOf(bEnd, endMs)
-                if (clampedEnd <= clampedStart) continue
-
-                val inRangeMs = clampedEnd - clampedStart
-                val inRangeBytes = if (inRangeMs >= bDuration) {
-                    rawTotal
-                } else {
-                    (rawTotal.toDouble() * inRangeMs.toDouble() / bDuration.toDouble()).roundToLong()
-                }
-                if (inRangeBytes <= 0L) continue
-
-                // Subtract overlap with Telcel "Internet por tiempo" unlimited windows
-                val unlimOverlapMs = computeUnionOverlapMs(clampedStart, clampedEnd, unlimitedWindows)
-                val timeExcludedBytes = if (unlimOverlapMs <= 0L) {
-                    0L
-                } else if (unlimOverlapMs >= inRangeMs) {
-                    inRangeBytes
-                } else {
-                    (inRangeBytes.toDouble() * unlimOverlapMs.toDouble() / inRangeMs.toDouble()).roundToLong()
-                }
-                totalExcludedTime += timeExcludedBytes
-
-                val netBytes = (inRangeBytes - timeExcludedBytes).coerceAtLeast(0L)
-                if (netBytes <= 0L) continue
-
                 val uid = bucket.uid
-                if (isUidExcludedSocial(pm, uid, excludedPackages)) {
-                    socialByUid[uid] = (socialByUid[uid] ?: 0L) + netBytes
-                } else {
-                    countableByUid[uid] = (countableByUid[uid] ?: 0L) + netBytes
+                val isSocial = uidExcludedCache.getOrPut(uid) {
+                    isUidExcludedSocial(pm, uid, excludedPackages)
+                }
+
+                // 1) Cycle slice
+                val cStart = maxOf(bStart, cycleStartMs)
+                val cEnd = minOf(bEnd, endMs)
+                if (cEnd > cStart) {
+                    val (netBytes, exclTime) = sliceBucketBytes(rawTotal, bDuration, cStart, cEnd, unlimitedWindows)
+                    cycleExcludedTime += exclTime
+                    if (netBytes > 0L) {
+                        if (isSocial) {
+                            socialByUid[uid] = (socialByUid[uid] ?: 0L) + netBytes
+                        } else {
+                            countableByUid[uid] = (countableByUid[uid] ?: 0L) + netBytes
+                        }
+                    }
+                }
+
+                // 2) Today slice
+                if (endMs > safeTodayStart && bEnd > safeTodayStart) {
+                    val tStart = maxOf(bStart, safeTodayStart)
+                    val tEnd = minOf(bEnd, endMs)
+                    if (tEnd > tStart) {
+                        val (tNet, tExclTime) = sliceBucketBytes(rawTotal, bDuration, tStart, tEnd, unlimitedWindows)
+                        todayExcludedTime += tExclTime
+                        if (tNet > 0L) {
+                            if (isSocial) todaySocialRaw += tNet else todayCountableRaw += tNet
+                        }
+                    }
+                }
+
+                // 3) Fallback range since anchor (only when no baseline was saved)
+                if (safeAnchorStart != null && !isSocial && endMs > safeAnchorStart && bEnd > safeAnchorStart) {
+                    val aStart = maxOf(bStart, safeAnchorStart)
+                    val aEnd = minOf(bEnd, endMs)
+                    if (aEnd > aStart) {
+                        val (aNet, _) = sliceBucketBytes(rawTotal, bDuration, aStart, aEnd, unlimitedWindows)
+                        fallbackAnchorCountable += aNet
+                    }
                 }
             }
             networkStats.close()
         } catch (_: SecurityException) {
-            return MobileStatsResult(0L, 0L, 0L, emptyList())
+            return SinglePassResult.EMPTY
         } catch (_: Exception) {
-            return MobileStatsResult(0L, 0L, 0L, emptyList())
+            return SinglePassResult.EMPTY
         }
 
-        val countableTotal = countableByUid.values.sum()
-        val socialTotal = socialByUid.values.sum()
+        val cycleCountableRaw = countableByUid.values.sum()
+        val cycleSocialRaw = socialByUid.values.sum()
+
+        val deviceCycleTotal = queryDeviceTotalBytes(statsManager, cycleStartMs, endMs)
+        val deviceTodayTotal = if (endMs > safeTodayStart) {
+            queryDeviceTotalBytes(statsManager, safeTodayStart, endMs)
+        } else {
+            0L
+        }
+
+        val cycleCountableReconciled = UsageMath.reconcileUnattributedBytes(
+            deviceTotalBytes = deviceCycleTotal,
+            countableBytes = cycleCountableRaw,
+            excludedSocialBytes = cycleSocialRaw,
+            excludedTimeBytes = cycleExcludedTime,
+            isUnlimitedNow = isUnlimitedActiveNow
+        )
+
+        val todayCountableReconciled = UsageMath.reconcileUnattributedBytes(
+            deviceTotalBytes = deviceTodayTotal,
+            countableBytes = todayCountableRaw,
+            excludedSocialBytes = todaySocialRaw,
+            excludedTimeBytes = todayExcludedTime,
+            isUnlimitedNow = isUnlimitedActiveNow
+        )
 
         val allUids = (countableByUid.keys + socialByUid.keys)
         val appItems = allUids.map { uid ->
@@ -225,7 +467,60 @@ class DataUsageRepository(private val context: Context) {
             AppUsageItem(uid, pkg, label, bytes, isSocial)
         }.sortedByDescending { it.bytes }
 
-        return MobileStatsResult(countableTotal, socialTotal, totalExcludedTime, appItems)
+        return SinglePassResult(
+            cycleCountableReconciled = cycleCountableReconciled,
+            cycleExcludedSocialBytes = cycleSocialRaw,
+            cycleExcludedTimeBytes = cycleExcludedTime,
+            todayCountableReconciled = todayCountableReconciled,
+            fallbackAnchorCountableBytes = fallbackAnchorCountable,
+            topApps = appItems
+        )
+    }
+
+    private fun sliceBucketBytes(
+        rawTotal: Long,
+        bucketDurationMs: Long,
+        clampedStartMs: Long,
+        clampedEndMs: Long,
+        unlimitedWindows: List<UnlimitedTimeWindow>
+    ): Pair<Long, Long> {
+        val inRangeMs = clampedEndMs - clampedStartMs
+        if (inRangeMs <= 0L) return 0L to 0L
+        val inRangeBytes = if (inRangeMs >= bucketDurationMs) {
+            rawTotal
+        } else {
+            (rawTotal.toDouble() * inRangeMs.toDouble() / bucketDurationMs.toDouble()).roundToLong()
+        }
+        if (inRangeBytes <= 0L) return 0L to 0L
+
+        val unlimOverlapMs = computeUnionOverlapMs(clampedStartMs, clampedEndMs, unlimitedWindows)
+        val timeExcludedBytes = when {
+            unlimOverlapMs <= 0L -> 0L
+            unlimOverlapMs >= inRangeMs -> inRangeBytes
+            else -> (inRangeBytes.toDouble() * unlimOverlapMs.toDouble() / inRangeMs.toDouble()).roundToLong()
+        }
+        val netBytes = (inRangeBytes - timeExcludedBytes).coerceAtLeast(0L)
+        return netBytes to timeExcludedBytes
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryDeviceTotalBytes(
+        statsManager: NetworkStatsManager,
+        startMs: Long,
+        endMs: Long
+    ): Long {
+        if (endMs <= startMs) return 0L
+        return try {
+            val bucket = statsManager.querySummaryForDevice(
+                ConnectivityManager.TYPE_MOBILE,
+                null,
+                startMs,
+                endMs
+            )
+            (bucket?.rxBytes ?: 0L) + (bucket?.txBytes ?: 0L)
+        } catch (_: Exception) {
+            0L
+        }
     }
 
     private fun computeUnionOverlapMs(
@@ -294,7 +589,7 @@ class DataUsageRepository(private val context: Context) {
                 safe >= BYTES_PER_GB -> String.format(Locale.US, "%.2f GB", safe.toDouble() / BYTES_PER_GB)
                 safe >= 10 * BYTES_PER_MB -> String.format(Locale.US, "%.0f MB", safe.toDouble() / BYTES_PER_MB)
                 safe >= BYTES_PER_MB -> String.format(Locale.US, "%.1f MB", safe.toDouble() / BYTES_PER_MB)
-                safe >= 1_000L -> String.format(Locale.US, "%.0f KB", safe.toDouble() / 1_000.0)
+                safe >= BYTES_PER_KB -> String.format(Locale.US, "%.0f KB", safe.toDouble() / BYTES_PER_KB)
                 else -> "0 MB"
             }
         }

@@ -6,8 +6,8 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.rolo.telceldatos.data.AlertNotifier
 import com.rolo.telceldatos.data.DataUsageRepository
+import com.rolo.telceldatos.notification.AlertNotifier
 import com.rolo.telceldatos.widget.TelcelWidgetProvider
 import java.util.concurrent.TimeUnit
 
@@ -19,7 +19,7 @@ class WidgetSyncWorker(
     override suspend fun doWork(): Result {
         val snapshot = DataUsageRepository(applicationContext).getUsageSnapshot()
         AlertNotifier.checkAndNotify(applicationContext, snapshot)
-        TelcelWidgetProvider.updateAllWidgets(applicationContext)
+        TelcelWidgetProvider.updateAllWidgets(applicationContext, snapshot)
         return Result.success()
     }
 

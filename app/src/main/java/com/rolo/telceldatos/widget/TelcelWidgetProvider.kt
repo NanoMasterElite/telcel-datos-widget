@@ -13,10 +13,15 @@ import com.rolo.telceldatos.R
 import com.rolo.telceldatos.data.DataUsageRepository
 import com.rolo.telceldatos.data.TelcelPrefs
 import com.rolo.telceldatos.data.TelcelSmsParser
+import com.rolo.telceldatos.model.BYTES_PER_GB
+import com.rolo.telceldatos.model.BYTES_PER_MB
 import com.rolo.telceldatos.model.UsageSnapshot
 import com.rolo.telceldatos.ui.MainActivity
 import com.rolo.telceldatos.ui.MiTelcelSyncActivity
 import com.rolo.telceldatos.worker.WidgetSyncWorker
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -34,10 +39,18 @@ class TelcelWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         WidgetSyncWorker.schedule(context)
-        val snapshot = DataUsageRepository(context).getUsageSnapshot()
-        for (widgetId in appWidgetIds) {
-            val options = appWidgetManager.getAppWidgetOptions(widgetId)
-            updateSingleWidget(context, appWidgetManager, widgetId, options, snapshot)
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val snapshot = DataUsageRepository(appContext).getUsageSnapshot()
+                for (widgetId in appWidgetIds) {
+                    val options = appWidgetManager.getAppWidgetOptions(widgetId)
+                    updateSingleWidget(appContext, appWidgetManager, widgetId, options, snapshot)
+                }
+            } finally {
+                pendingResult.finish()
+            }
         }
     }
 
@@ -48,32 +61,48 @@ class TelcelWidgetProvider : AppWidgetProvider() {
         newOptions: Bundle
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        val snapshot = DataUsageRepository(context).getUsageSnapshot()
-        updateSingleWidget(context, appWidgetManager, appWidgetId, newOptions, snapshot)
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val snapshot = DataUsageRepository(appContext).getUsageSnapshot()
+                updateSingleWidget(appContext, appWidgetManager, appWidgetId, newOptions, snapshot)
+            } finally {
+                pendingResult.finish()
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         if (intent.action == ACTION_REFRESH_WIDGET) {
-            val repo = DataUsageRepository(context)
-            if (repo.hasSmsPermission()) {
-                TelcelSmsParser.scanInbox(context, TelcelPrefs(context), lookbackDays = 45L)
+            val appContext = context.applicationContext
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val repo = DataUsageRepository(appContext)
+                    if (repo.hasSmsPermission()) {
+                        TelcelSmsParser.scanInbox(appContext, TelcelPrefs(appContext), lookbackDays = 45L)
+                    }
+                    updateAllWidgets(appContext, repo.getUsageSnapshot())
+                } finally {
+                    pendingResult.finish()
+                }
             }
-            updateAllWidgets(context)
         }
     }
 
     companion object {
         const val ACTION_REFRESH_WIDGET = "com.rolo.telceldatos.ACTION_REFRESH_WIDGET"
 
-        fun updateAllWidgets(context: Context) {
+        fun updateAllWidgets(context: Context, precomputedSnapshot: UsageSnapshot? = null) {
             val appContext = context.applicationContext
             val manager = AppWidgetManager.getInstance(appContext)
             val ids = manager.getAppWidgetIds(
                 ComponentName(appContext, TelcelWidgetProvider::class.java)
             )
             if (ids.isEmpty()) return
-            val snapshot = DataUsageRepository(appContext).getUsageSnapshot()
+            val snapshot = precomputedSnapshot ?: DataUsageRepository(appContext).getUsageSnapshot()
             for (id in ids) {
                 val options = manager.getAppWidgetOptions(id)
                 updateSingleWidget(appContext, manager, id, options, snapshot)
@@ -112,21 +141,21 @@ class TelcelWidgetProvider : AppWidgetProvider() {
                 syncIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            views.setOnClickPendingIntent(R.id.btnSyncWidget, syncPending)
+            views.setOnClickPendingIntent(R.id.footerSyncRow, syncPending)
 
             views.setTextViewText(R.id.tvPlanName, s.plan.name)
             views.setTextViewText(R.id.tvDaysBadge, formatDaysBadge(s))
 
-            val remainingValue = DataUsageRepository.formatCompact(s.remainingBytes)
-            val remainingUnit = DataUsageRepository.formatUnit(s.remainingBytes)
-            views.setTextViewText(R.id.tvRemainingValue, remainingValue)
-            views.setTextViewText(R.id.tvRemainingUnit, remainingUnit)
+            views.setTextViewText(R.id.tvRemainingValue, DataUsageRepository.formatCompact(s.remainingBytes))
+            views.setTextViewText(R.id.tvRemainingUnit, DataUsageRepository.formatUnit(s.remainingBytes))
 
+            val totalShort = formatShortGb(s.totalBytes)
+            val approxPrefix = if (s.isAnchorApproximate) "~" else ""
             val subtitleText = when {
                 !s.hasUsagePermission -> "activa permiso de uso"
                 s.isUnlimitedTimeActiveNow -> "ilimitado activo"
                 s.isExpired -> "recarga vencida"
-                else -> "disponibles · ${s.remainingPercent}%"
+                else -> "${approxPrefix}de $totalShort · ${s.remainingPercent}%"
             }
             views.setTextViewText(R.id.tvRemainingSubtitle, subtitleText)
 
@@ -142,35 +171,24 @@ class TelcelWidgetProvider : AppWidgetProvider() {
             }
             views.setTextViewText(R.id.tvDailyPace, dailyText)
 
-            val usedShort = formatShortGb(s.countableUsedBytes)
-            val totalShort = formatShortGb(s.totalBytes)
-            views.setTextViewText(R.id.tvUsedOfTotal, "$usedShort / $totalShort")
-
             bindProgressBar(views, s.remainingPercent, s.isExpired || s.daysRemaining <= 3)
 
             val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(s.updatedAtMs))
-            val topStr = s.topCountableApp?.let {
-                " · Top: ${it.label.take(10)} ${DataUsageRepository.formatBytes(it.bytes)}"
-            } ?: ""
-            views.setTextViewText(R.id.tvFooterLeft, "${s.plan.syncSource.label} $timeStr$topStr")
-
-            val totalExcluded = s.unlimitedSocialBytes + s.unlimitedTimeBytes
-            val footerRight = when {
-                totalExcluded > 0L -> "Ilim: ${DataUsageRepository.formatBytes(totalExcluded)}"
-                s.excludeUnlimitedEnabled -> "Redes ilim: 0 MB"
-                else -> "Todo móvil"
-            }
-            views.setTextViewText(R.id.tvFooterRight, footerRight)
+            views.setTextViewText(R.id.tvFooterLeft, "${s.plan.syncSource.label} · $timeStr")
+            views.setTextViewText(
+                R.id.tvFooterRight,
+                if (s.isUnlimitedTimeActiveNow) "Ilimitado" else "Sync ↗"
+            )
 
             return views
         }
 
         private fun formatShortGb(bytes: Long): String {
             val safe = bytes.coerceAtLeast(0L)
-            return if (safe >= 1_000_000_000L) {
-                String.format(Locale.US, "%.1f GB", safe.toDouble() / 1_000_000_000.0)
+            return if (safe >= BYTES_PER_GB) {
+                String.format(Locale.US, "%.1f GB", safe.toDouble() / BYTES_PER_GB)
             } else {
-                String.format(Locale.US, "%.0f MB", safe.toDouble() / 1_000_000.0)
+                String.format(Locale.US, "%.0f MB", safe.toDouble() / BYTES_PER_MB)
             }
         }
 

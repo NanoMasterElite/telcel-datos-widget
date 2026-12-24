@@ -11,21 +11,25 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.rolo.telceldatos.data.DataUsageRepository
 import com.rolo.telceldatos.data.MiTelcelDomParser
 import com.rolo.telceldatos.data.MiTelcelReading
-import com.rolo.telceldatos.data.TelcelPrefs
 import com.rolo.telceldatos.databinding.ActivityMiTelcelSyncBinding
 import com.rolo.telceldatos.widget.TelcelWidgetProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONTokener
 
 class MiTelcelSyncActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMiTelcelSyncBinding
-    private lateinit var prefs: TelcelPrefs
+    private lateinit var repository: DataUsageRepository
     private val handler = Handler(Looper.getMainLooper())
     private var latestReading: MiTelcelReading? = null
     private var polling = false
+    private var triedAutoExpand = false
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -41,7 +45,7 @@ class MiTelcelSyncActivity : AppCompatActivity() {
         binding = ActivityMiTelcelSyncBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        prefs = TelcelPrefs(this)
+        repository = DataUsageRepository(this)
 
         binding.btnCloseSync.setOnClickListener { finish() }
         binding.btnReloadWeb.setOnClickListener { binding.webViewMiTelcel.reload() }
@@ -67,6 +71,7 @@ class MiTelcelSyncActivity : AppCompatActivity() {
         binding.webViewMiTelcel.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                triedAutoExpand = false
                 binding.tvSyncStatus.text = "Inicia sesión o abre Mi consumo actual"
                 inspectPageDom()
             }
@@ -105,7 +110,30 @@ class MiTelcelSyncActivity : AppCompatActivity() {
             }
             latestReading = reading
             showDetectedBanner(reading)
+
+            if (!reading.isDetailedPrecision && !triedAutoExpand) {
+                triedAutoExpand = true
+                tryAutoExpandDetails()
+            }
         }
+    }
+
+    private fun tryAutoExpandDetails() {
+        val js = """
+            (function() {
+                var nodes = document.querySelectorAll('button, a, [role="button"], span');
+                for (var i = 0; i < nodes.length; i++) {
+                    var el = nodes[i];
+                    var txt = (el.innerText || el.textContent || '').trim().toLowerCase();
+                    if (txt.indexOf('mostrar detalles') !== -1 && el.offsetParent !== null) {
+                        el.click();
+                        return true;
+                    }
+                }
+                return false;
+            })();
+        """.trimIndent()
+        binding.webViewMiTelcel.evaluateJavascript(js, null)
     }
 
     private fun showDetectedBanner(reading: MiTelcelReading) {
@@ -124,17 +152,24 @@ class MiTelcelSyncActivity : AppCompatActivity() {
 
     private fun applyDetectedReading() {
         val reading = latestReading ?: return
-        prefs.applyMiTelcelSync(
-            totalBytes = reading.totalBytes,
-            remainingBytes = reading.remainingBytes,
-            daysRemaining = reading.daysRemaining
-        )
-        TelcelWidgetProvider.updateAllWidgets(this)
-        Toast.makeText(
-            this,
-            "Sincronizado con Mi Telcel: ${DataUsageRepository.formatBytes(reading.remainingBytes)} de ${DataUsageRepository.formatBytes(reading.totalBytes)}",
-            Toast.LENGTH_LONG
-        ).show()
-        finish()
+        binding.btnApplySync.isEnabled = false
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.recordMiTelcelSync(
+                    totalBytes = reading.totalBytes,
+                    remainingBytes = reading.remainingBytes,
+                    daysRemaining = reading.daysRemaining,
+                    isDetailed = reading.isDetailedPrecision
+                )
+                val snapshot = repository.getUsageSnapshot()
+                TelcelWidgetProvider.updateAllWidgets(this@MiTelcelSyncActivity, snapshot)
+            }
+            Toast.makeText(
+                this@MiTelcelSyncActivity,
+                "Sincronizado con Mi Telcel: ${DataUsageRepository.formatBytes(reading.remainingBytes)} de ${DataUsageRepository.formatBytes(reading.totalBytes)}",
+                Toast.LENGTH_LONG
+            ).show()
+            finish()
+        }
     }
 }

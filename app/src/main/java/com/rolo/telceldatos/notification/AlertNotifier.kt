@@ -1,4 +1,4 @@
-package com.rolo.telceldatos.data
+package com.rolo.telceldatos.notification
 
 import android.Manifest
 import android.app.NotificationChannel
@@ -12,6 +12,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.rolo.telceldatos.R
+import com.rolo.telceldatos.data.DataUsageRepository
+import com.rolo.telceldatos.data.TelcelPrefs
 import com.rolo.telceldatos.model.UsageSnapshot
 import com.rolo.telceldatos.ui.MainActivity
 

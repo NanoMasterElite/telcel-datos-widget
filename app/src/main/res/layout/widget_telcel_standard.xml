@@ -10,7 +10,7 @@
     android:paddingEnd="14dp"
     android:paddingBottom="11dp">
 
-    <!-- Header row: Telcel dot + Plan name + Days pill + Sync + Refresh -->
+    <!-- Header row: Telcel dot + Plan name + Days pill + Refresh -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -40,7 +40,7 @@
             android:id="@+id/tvDaysBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="4dp"
+            android:layout_marginEnd="6dp"
             android:background="@drawable/bg_widget_pill"
             android:paddingStart="9dp"
             android:paddingTop="3dp"
@@ -50,17 +50,6 @@
             android:textColor="@color/telcel_cyan"
             android:textSize="11sp"
             android:textStyle="bold" />
-
-        <ImageButton
-            android:id="@+id/btnSyncWidget"
-            android:layout_width="26dp"
-            android:layout_height="26dp"
-            android:layout_marginEnd="2dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="Sincronizar Mi Telcel"
-            android:padding="4dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_sync_cloud" />
 
         <ImageButton
             android:id="@+id/btnRefresh"
@@ -73,7 +62,7 @@
             android:src="@drawable/ic_refresh" />
     </LinearLayout>
 
-    <!-- Balanced 2-Column Hero Row (no dead space) -->
+    <!-- Minimalist 2-Column Hero Row -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -83,14 +72,14 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <!-- Left column: Big Remaining GB + % subtitle -->
+        <!-- Left column: Big Remaining GB + de total · % -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1.05"
+            android:layout_weight="1.25"
             android:gravity="center_vertical"
             android:orientation="vertical"
-            android:paddingEnd="8dp">
+            android:paddingEnd="10dp">
 
             <LinearLayout
                 android:layout_width="wrap_content"
@@ -105,7 +94,7 @@
                     android:includeFontPadding="false"
                     android:text="4.00"
                     android:textColor="@color/text_primary"
-                    android:textSize="35sp"
+                    android:textSize="36sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -127,26 +116,24 @@
                 android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="disponibles · 57%"
+                android:text="de 7.0 GB · 57%"
                 android:textColor="#CBD5E1"
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <!-- Right column: 3 compact stats inside frosted subcard -->
+        <!-- Right column: Only Hoy & Ritmo, airy without heavy box -->
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1.05"
-            android:background="@drawable/bg_widget_subcard"
+            android:layout_weight="0.85"
+            android:gravity="end"
             android:orientation="vertical"
-            android:paddingStart="10dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="7dp">
+            android:paddingStart="6dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
@@ -155,7 +142,7 @@
                     android:layout_weight="1"
                     android:text="Hoy"
                     android:textColor="@color/text_secondary"
-                    android:textSize="10.5sp" />
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/tvTodayUsage"
@@ -163,14 +150,15 @@
                     android:layout_height="wrap_content"
                     android:text="0 MB"
                     android:textColor="@color/text_primary"
-                    android:textSize="10.5sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
@@ -179,7 +167,7 @@
                     android:layout_weight="1"
                     android:text="Ritmo"
                     android:textColor="@color/text_secondary"
-                    android:textSize="10.5sp" />
+                    android:textSize="11sp" />
 
                 <TextView
                     android:id="@+id/tvDailyPace"
@@ -187,31 +175,7 @@
                     android:layout_height="wrap_content"
                     android:text="333 MB/d"
                     android:textColor="@color/telcel_cyan"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Usados"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="10.5sp" />
-
-                <TextView
-                    android:id="@+id/tvUsedOfTotal"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="3.0 / 7.0 GB"
-                    android:textColor="#E2E8F0"
-                    android:textSize="10.5sp"
+                    android:textSize="11.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
@@ -220,7 +184,7 @@
     <!-- Progress bar (3 semantic variants) -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="9dp">
+        android:layout_height="7dp">
 
         <ProgressBar
             android:id="@+id/pbBlue"
@@ -252,11 +216,13 @@
             android:visibility="gone" />
     </FrameLayout>
 
-    <!-- High-contrast footer row -->
+    <!-- Minimalist clickable footer row -> Sync Mi Telcel -->
     <LinearLayout
+        android:id="@+id/footerSyncRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="7dp"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <TextView
@@ -267,18 +233,18 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:paddingEnd="8dp"
-            android:text="Mi Telcel · 09:05 · Top: Bing 247 MB"
-            android:textColor="#CBD5E1"
+            android:text="Mi Telcel · 09:34"
+            android:textColor="@color/text_secondary"
             android:textSize="10.5sp" />
 
         <TextView
             android:id="@+id/tvFooterRight"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
             android:maxLines="1"
-            android:text="Ilim: 8.58 GB"
-            android:textColor="#94A3B8"
-            android:textSize="10.5sp" />
+            android:text="Sync ↗"
+            android:textColor="@color/telcel_cyan"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

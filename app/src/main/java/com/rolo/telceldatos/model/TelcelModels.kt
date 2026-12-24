@@ -1,7 +1,8 @@
 package com.rolo.telceldatos.model
 
-const val BYTES_PER_MB = 1_000_000L
-const val BYTES_PER_GB = 1_000_000_000L
+const val BYTES_PER_KB = 1_024L
+const val BYTES_PER_MB = 1_048_576L
+const val BYTES_PER_GB = 1_073_741_824L
 
 enum class SyncSource(val label: String) {
     MI_TELCEL("Mi Telcel"),
@@ -27,7 +28,12 @@ data class RechargePlan(
     val syncSource: SyncSource,
     val lastSmsSnippet: String? = null,
     val lastSmsSender: String? = null,
-    val lastSmsTimeMs: Long? = null
+    val lastSmsTimeMs: Long? = null,
+    val anchorBaselineCountableBytes: Long? = null,
+    val anchorTrafficStatsMobileBytes: Long? = null,
+    val anchorTrafficStatsExcludedBytes: Long? = null,
+    val anchorElapsedRealtimeMs: Long? = null,
+    val anchorIsDetailed: Boolean = true
 )
 
 data class TelcelPreset(
@@ -59,7 +65,6 @@ data class UsageSnapshot(
     val isUnlimitedTimeActiveNow: Boolean,
     val remainingBytes: Long,
     val totalBytes: Long,
-    val usedPercent: Int,
     val remainingPercent: Int,
     val daysRemaining: Int,
     val hoursRemaining: Long,
@@ -67,8 +72,9 @@ data class UsageSnapshot(
     val isExpired: Boolean,
     val excludeUnlimitedEnabled: Boolean,
     val topApps: List<AppUsageItem>,
-    val topCountableApp: AppUsageItem?,
-    val updatedAtMs: Long
+    val updatedAtMs: Long,
+    val calibrationFactor: Float = 1.0f,
+    val isAnchorApproximate: Boolean = false
 )
 
 data class SocialAppOption(
