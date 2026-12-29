@@ -1,6 +1,5 @@
 package com.rolo.telceldatos.data
 
-import android.Manifest
 import android.app.AppOpsManager
 import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
@@ -11,7 +10,6 @@ import android.net.TrafficStats
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
-import androidx.core.content.ContextCompat
 import com.rolo.telceldatos.model.AppUsageItem
 import com.rolo.telceldatos.model.BYTES_PER_GB
 import com.rolo.telceldatos.model.BYTES_PER_KB
@@ -47,19 +45,11 @@ class DataUsageRepository(private val context: Context) {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    fun hasSmsPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_SMS
-        ) == PackageManager.PERMISSION_GRANTED
-    }
-
     fun getUsageSnapshot(): UsageSnapshot {
         val plan = prefs.getActivePlan()
         val now = System.currentTimeMillis()
         val elapsedRt = SystemClock.elapsedRealtime()
         val hasUsage = hasUsageStatsPermission()
-        val hasSms = hasSmsPermission()
         val excludeSocialEnabled = prefs.isExcludeUnlimitedSocialEnabled()
         val excludedPackages = prefs.getExcludedPackages()
         val calibrationFactor = prefs.getCalibrationFactor()
@@ -168,7 +158,6 @@ class DataUsageRepository(private val context: Context) {
         return UsageSnapshot(
             plan = plan,
             hasUsagePermission = hasUsage,
-            hasSmsPermission = hasSms,
             countableUsedBytes = effectiveUsedBytes,
             todayCountableBytes = todayCountableBytes,
             unlimitedSocialBytes = pass.cycleExcludedSocialBytes,

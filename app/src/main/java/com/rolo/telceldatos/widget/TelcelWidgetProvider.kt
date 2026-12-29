@@ -11,8 +11,6 @@ import android.view.View
 import android.widget.RemoteViews
 import com.rolo.telceldatos.R
 import com.rolo.telceldatos.data.DataUsageRepository
-import com.rolo.telceldatos.data.TelcelPrefs
-import com.rolo.telceldatos.data.TelcelSmsParser
 import com.rolo.telceldatos.model.BYTES_PER_GB
 import com.rolo.telceldatos.model.BYTES_PER_MB
 import com.rolo.telceldatos.model.UsageSnapshot
@@ -81,9 +79,6 @@ class TelcelWidgetProvider : AppWidgetProvider() {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val repo = DataUsageRepository(appContext)
-                    if (repo.hasSmsPermission()) {
-                        TelcelSmsParser.scanInbox(appContext, TelcelPrefs(appContext), lookbackDays = 45L)
-                    }
                     updateAllWidgets(appContext, repo.getUsageSnapshot())
                 } finally {
                     pendingResult.finish()

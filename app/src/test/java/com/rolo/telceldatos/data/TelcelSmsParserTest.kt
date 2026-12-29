@@ -159,4 +159,29 @@ class TelcelSmsParserTest {
         assertTrue(pct is SmsParseResult.PercentAlertDetected)
         assertEquals(80, (pct as SmsParseResult.PercentAlertDetected).consumedPercent)
     }
+
+    @Test
+    fun parsesSharedTextForRechargeBalanceAndRejectsSpam() {
+        val recharge = TelcelSmsParser.parseSharedText(
+            "  Tu recarga de 200.00 de Saldo Amigo Folio 112233 activo el paquete SIN LIMITE 200 vig 27/12/2026 a las 23:59 hrs.  ",
+            1_795_791_446_000L
+        )
+        assertTrue(recharge is SmsParseResult.RechargeDetected)
+        assertEquals(200, (recharge as SmsParseResult.RechargeDetected).amountMxn)
+
+        val balance = TelcelSmsParser.parseSharedText(
+            "Paquete Amigo Sin Limite 200: te quedan 2.10 GB disponibles, vence el 14/01/2027.",
+            1_700_000_000_000L
+        )
+        assertTrue(balance is SmsParseResult.BalanceDetected)
+        assertEquals((2.10 * BYTES_PER_GB).toLong(), (balance as SmsParseResult.BalanceDetected).remainingBytes)
+
+        assertNull(TelcelSmsParser.parseSharedText("   "))
+        assertNull(
+            TelcelSmsParser.parseSharedText(
+                "¿Sin datos para navegar? Telcel te ADELANTA 220MB Nav+ 300MB Redes+. Responde SI",
+                1_795_651_290_000L
+            )
+        )
+    }
 }

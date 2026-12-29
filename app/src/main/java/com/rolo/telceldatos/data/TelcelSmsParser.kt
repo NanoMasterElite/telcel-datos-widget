@@ -1,7 +1,5 @@
 package com.rolo.telceldatos.data
 
-import android.content.Context
-import android.provider.Telephony
 import com.rolo.telceldatos.model.BYTES_PER_GB
 import com.rolo.telceldatos.model.BYTES_PER_MB
 import com.rolo.telceldatos.model.RechargePlan
@@ -309,66 +307,10 @@ object TelcelSmsParser {
         }
     }
 
-    fun scanInbox(context: Context, prefs: TelcelPrefs, lookbackDays: Long = 45L): SmsParseResult? {
-        val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(lookbackDays)
-        val found = mutableListOf<SmsParseResult>()
-        val projection = arrayOf(
-            Telephony.Sms.ADDRESS,
-            Telephony.Sms.BODY,
-            Telephony.Sms.DATE
-        )
-        try {
-            context.contentResolver.query(
-                Telephony.Sms.Inbox.CONTENT_URI,
-                projection,
-                "${Telephony.Sms.DATE} >= ?",
-                arrayOf(cutoff.toString()),
-                "${Telephony.Sms.DATE} ASC"
-            )?.use { cursor ->
-                val addrIdx = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
-                val bodyIdx = cursor.getColumnIndex(Telephony.Sms.BODY)
-                val dateIdx = cursor.getColumnIndex(Telephony.Sms.DATE)
-                while (cursor.moveToNext()) {
-                    val sender = cursor.getString(addrIdx) ?: continue
-                    val body = cursor.getString(bodyIdx) ?: continue
-                    val date = cursor.getLong(dateIdx)
-                    val parsed = parse(sender, body, date)
-                    if (parsed != null) {
-                        found.add(parsed)
-                    }
-                }
-            }
-        } catch (_: SecurityException) {
-            return null
-        } catch (_: Exception) {
-            return null
-        }
-
-        if (found.isEmpty()) return null
-
-        val lastRechargeIndex = found.indexOfLast { it is SmsParseResult.RechargeDetected }
-        val toApply = if (lastRechargeIndex >= 0) {
-            found.subList(lastRechargeIndex, found.size)
-        } else {
-            found
-        }
-
-        // Clear stale windows before replaying current cycle
-        if (lastRechargeIndex >= 0) {
-            prefs.saveUnlimitedWindows(emptyList())
-        }
-
-        var lastPrimary: SmsParseResult? = null
-        for (item in toApply) {
-            applyParseResult(prefs, item)
-            if (item is SmsParseResult.RechargeDetected ||
-                item is SmsParseResult.BalanceDetected ||
-                item is SmsParseResult.PercentAlertDetected
-            ) {
-                lastPrimary = item
-            }
-        }
-        return lastPrimary ?: toApply.lastOrNull()
+    fun parseSharedText(rawText: String, nowMs: Long = System.currentTimeMillis()): SmsParseResult? {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return null
+        return parse("Telcel", trimmed, nowMs)
     }
 
     private fun looksLikeRecharge(norm: String): Boolean {

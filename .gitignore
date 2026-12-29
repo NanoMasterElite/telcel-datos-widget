@@ -17,4 +17,5 @@ captures/
 *.class
 *.keystore
 *.jks
+keystore.properties
 google-services.json

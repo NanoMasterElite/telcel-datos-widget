@@ -56,7 +56,6 @@ data class AppUsageItem(
 data class UsageSnapshot(
     val plan: RechargePlan,
     val hasUsagePermission: Boolean,
-    val hasSmsPermission: Boolean,
     val countableUsedBytes: Long,
     val todayCountableBytes: Long,
     val unlimitedSocialBytes: Long,

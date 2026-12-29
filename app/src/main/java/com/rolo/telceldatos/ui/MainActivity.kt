@@ -1,21 +1,23 @@
 package com.rolo.telceldatos.ui
 
-import android.Manifest
 import android.appwidget.AppWidgetManager
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
@@ -24,6 +26,7 @@ import com.google.android.material.chip.Chip
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.rolo.telceldatos.R
 import com.rolo.telceldatos.data.DataUsageRepository
+import com.rolo.telceldatos.data.MiTelcelDomParser
 import com.rolo.telceldatos.data.TelcelPrefs
 import com.rolo.telceldatos.data.TelcelSmsParser
 import com.rolo.telceldatos.databinding.ActivityMainBinding
@@ -50,22 +53,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: TelcelPrefs
     private lateinit var repository: DataUsageRepository
 
-    private val smsPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        val granted = grants[Manifest.permission.READ_SMS] == true
-        if (granted) {
-            scanTelcelSms(showToast = true)
-        } else {
-            Toast.makeText(
-                this,
-                "Puedes usar el widget en modo manual o activar SMS después",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-        refreshUi()
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -76,21 +63,13 @@ class MainActivity : AppCompatActivity() {
         WidgetSyncWorker.schedule(this)
 
         setupActions()
+        handleIncomingShareIntent(intent)
+    }
 
-        if (repository.hasSmsPermission()) {
-            val active = prefs.getActivePlan()
-            val shouldAutoScan = active.lastSmsTimeMs == null ||
-                active.lastSmsSender == "2890" ||
-                active.syncSource == SyncSource.SMS_RECHARGE
-            if (shouldAutoScan) {
-                lifecycleScope.launch {
-                    withContext(Dispatchers.IO) {
-                        TelcelSmsParser.scanInbox(this@MainActivity, prefs, lookbackDays = 45L)
-                    }
-                    refreshUi()
-                }
-            }
-        }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
     }
 
     override fun onResume() {
@@ -126,9 +105,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnRefreshTop.setOnClickListener {
             lifecycleScope.launch {
                 val snapshot = withContext(Dispatchers.IO) {
-                    if (repository.hasSmsPermission()) {
-                        TelcelSmsParser.scanInbox(this@MainActivity, prefs, lookbackDays = 45L)
-                    }
                     repository.getUsageSnapshot()
                 }
                 bindSnapshot(snapshot)
@@ -245,16 +221,10 @@ class MainActivity : AppCompatActivity() {
             requestPinWidget()
         }
 
-        sheet.btnScanSms.text = if (repository.hasSmsPermission()) "Escanear SMS" else "Activar SMS"
+        sheet.btnScanSms.text = "Importar SMS"
         sheet.btnScanSms.setOnClickListener {
             dialog.dismiss()
-            if (!repository.hasSmsPermission()) {
-                smsPermissionLauncher.launch(
-                    arrayOf(Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS)
-                )
-            } else {
-                scanTelcelSms(showToast = true)
-            }
+            showImportTextDialog()
         }
 
         sheet.btnQuery333.setOnClickListener {
@@ -375,28 +345,162 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun scanTelcelSms(showToast: Boolean) {
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        intent.action = null
+        if (sharedText.isEmpty()) return
+
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                TelcelSmsParser.scanInbox(this@MainActivity, prefs, lookbackDays = 45L)
-            }
-            refreshUi()
-            if (showToast) {
-                val msg = when (result) {
-                    is SmsParseResult.RechargeDetected ->
-                        "Recarga detectada: ${result.planName} (${DataUsageRepository.formatBytes(result.totalBytes)})"
-                    is SmsParseResult.BalanceDetected ->
-                        "Saldo SMS calibrado: ${DataUsageRepository.formatBytes(result.remainingBytes)} disponibles"
-                    is SmsParseResult.PercentAlertDetected ->
-                        "Alerta SMS detectada: ${result.consumedPercent}% consumido"
-                    is SmsParseResult.UnlimitedTimeActivated ->
-                        "Internet por tiempo detectado (${result.durationHours}h ilimitadas excluidas)"
-                    is SmsParseResult.UnlimitedTimeExpired ->
-                        "Fin de Internet por tiempo registrado"
-                    null -> "No se encontraron SMS recientes de Telcel (45 días)"
+            val outcome = withContext(Dispatchers.IO) {
+                val miTelcel = MiTelcelDomParser.parse(sharedText)
+                if (miTelcel != null) {
+                    repository.recordMiTelcelSync(
+                        totalBytes = miTelcel.totalBytes,
+                        remainingBytes = miTelcel.remainingBytes,
+                        daysRemaining = miTelcel.daysRemaining,
+                        isDetailed = miTelcel.isDetailedPrecision
+                    )
+                    val snapshot = repository.getUsageSnapshot()
+                    TelcelWidgetProvider.updateAllWidgets(this@MainActivity, snapshot)
+                    return@withContext "Sincronizado con Mi Telcel: ${DataUsageRepository.formatBytes(miTelcel.remainingBytes)} de ${DataUsageRepository.formatBytes(miTelcel.totalBytes)}"
                 }
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+
+                val sms = TelcelSmsParser.parseSharedText(sharedText)
+                if (sms != null) {
+                    TelcelSmsParser.applyParseResult(prefs, sms)
+                    if (repository.hasUsageStatsPermission() &&
+                        (sms is SmsParseResult.BalanceDetected || sms is SmsParseResult.PercentAlertDetected)
+                    ) {
+                        repository.attachLiveBaselineToCurrentAnchor()
+                    }
+                    val snapshot = repository.getUsageSnapshot()
+                    TelcelWidgetProvider.updateAllWidgets(this@MainActivity, snapshot)
+                    return@withContext when (sms) {
+                        is SmsParseResult.RechargeDetected ->
+                            "Recarga importada: ${sms.planName} (${DataUsageRepository.formatBytes(sms.totalBytes)})"
+                        is SmsParseResult.BalanceDetected ->
+                            "Saldo importado: ${DataUsageRepository.formatBytes(sms.remainingBytes)} disponibles"
+                        is SmsParseResult.PercentAlertDetected ->
+                            "Alerta importada: ${sms.consumedPercent}% consumido"
+                        is SmsParseResult.UnlimitedTimeActivated ->
+                            "Internet por tiempo (${sms.durationHours}h ilimitadas)"
+                        is SmsParseResult.UnlimitedTimeExpired ->
+                            "Fin de Internet por tiempo registrado"
+                    }
+                }
+                null
             }
+
+            if (outcome != null) {
+                refreshUi()
+                Toast.makeText(this@MainActivity, outcome, Toast.LENGTH_LONG).show()
+            } else {
+                showImportTextDialog(prefill = sharedText)
+            }
+        }
+    }
+
+    private fun showImportTextDialog(prefill: String = "") {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(56, 28, 56, 8)
+        }
+        val etText = EditText(this).apply {
+            hint = "Pega aquí un SMS de Telcel o texto de Mi Telcel"
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            minLines = 4
+            gravity = Gravity.TOP or Gravity.START
+            if (prefill.isNotBlank()) {
+                setText(prefill)
+                setSelection(prefill.length)
+            }
+        }
+        container.addView(etText)
+
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Importar SMS o texto")
+            .setMessage("Pega el contenido de un SMS oficial de Telcel (o usa Compartir → Telcel Datos). No requiere permisos de SMS.")
+            .setView(container)
+            .setPositiveButton("Importar") { _, _ ->
+                val raw = etText.text.toString().trim()
+                if (raw.isEmpty()) {
+                    Toast.makeText(this, "Pega un texto primero", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                lifecycleScope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        applyImportedText(raw)
+                    }
+                    if (outcome != null) {
+                        refreshUi()
+                        Toast.makeText(this@MainActivity, outcome, Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "No se reconoció un consumo o SMS válido de Telcel",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            .setNeutralButton("Pegar", null)
+            .setNegativeButton("Cancelar", null)
+            .show()
+
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = clipboard.primaryClip
+            val text = if (clip != null && clip.itemCount > 0) {
+                clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
+            } else {
+                ""
+            }
+            if (text.isBlank()) {
+                Toast.makeText(this, "El portapapeles está vacío", Toast.LENGTH_SHORT).show()
+            } else {
+                etText.setText(text)
+                etText.setSelection(text.length)
+            }
+        }
+    }
+
+    private fun applyImportedText(rawText: String): String? {
+        val miTelcel = MiTelcelDomParser.parse(rawText)
+        if (miTelcel != null) {
+            repository.recordMiTelcelSync(
+                totalBytes = miTelcel.totalBytes,
+                remainingBytes = miTelcel.remainingBytes,
+                daysRemaining = miTelcel.daysRemaining,
+                isDetailed = miTelcel.isDetailedPrecision
+            )
+            val snapshot = repository.getUsageSnapshot()
+            TelcelWidgetProvider.updateAllWidgets(this@MainActivity, snapshot)
+            return "Sincronizado con Mi Telcel: ${DataUsageRepository.formatBytes(miTelcel.remainingBytes)} de ${DataUsageRepository.formatBytes(miTelcel.totalBytes)}"
+        }
+
+        val sms = TelcelSmsParser.parseSharedText(rawText) ?: return null
+        TelcelSmsParser.applyParseResult(prefs, sms)
+        if (repository.hasUsageStatsPermission() &&
+            (sms is SmsParseResult.BalanceDetected || sms is SmsParseResult.PercentAlertDetected)
+        ) {
+            repository.attachLiveBaselineToCurrentAnchor()
+        }
+        val snapshot = repository.getUsageSnapshot()
+        TelcelWidgetProvider.updateAllWidgets(this@MainActivity, snapshot)
+        return when (sms) {
+            is SmsParseResult.RechargeDetected ->
+                "Recarga importada: ${sms.planName} (${DataUsageRepository.formatBytes(sms.totalBytes)})"
+            is SmsParseResult.BalanceDetected ->
+                "Saldo importado: ${DataUsageRepository.formatBytes(sms.remainingBytes)} disponibles"
+            is SmsParseResult.PercentAlertDetected ->
+                "Alerta importada: ${sms.consumedPercent}% consumido"
+            is SmsParseResult.UnlimitedTimeActivated ->
+                "Internet por tiempo (${sms.durationHours}h ilimitadas)"
+            is SmsParseResult.UnlimitedTimeExpired ->
+                "Fin de Internet por tiempo registrado"
         }
     }
 
