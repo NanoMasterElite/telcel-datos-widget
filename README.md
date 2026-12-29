@@ -6,7 +6,7 @@ Widget nativo para Android (Kotlin) diseñado para monitorear el consumo de dato
   <img src="docs/widget-preview.png" alt="Vista previa del widget Telcel Datos 4x2" width="420" />
 </p>
 
-## Características principales (v1.3.1)
+## Características principales (v1.3.2)
 
 - **Sin permisos invasivos y firma release propia:**
   - **Sin `READ_SMS`, `RECEIVE_SMS` ni `QUERY_ALL_PACKAGES`** (eliminados de raíz junto con `TelcelSmsReceiver`).
@@ -19,10 +19,10 @@ Widget nativo para Android (Kotlin) diseñado para monitorear el consumo de dato
   - Un único botón de **actualización (`↻`)** en cabecera y pie clicable (`Mi Telcel · HH:mm` / `Sync ↗`) para abrir el importador/sincronizador al instante.
 - **Motor híbrido de alta precisión (100% local):**
   - **Base binaria oficial Telcel:** `1 GB = 1,024 MB = 1,048,576 KB`, evitando el desvío sistemático de usar base decimal (`1000`).
-  - **Baseline exacto + `TrafficStats` en tiempo real:** al sincronizar se guarda el acumulado de `NetworkStatsManager` junto con el contador móvil instantáneo (`TrafficStats`) y `elapsedRealtime` para detectar reinicios y reflejar consumo inmediato sin esperar 1–2 h a que cierren las cubetas de Android.
+  - **Baseline exacto por UID (`queryDetails` + `querySummary`):** al sincronizar se guarda el acumulado de `NetworkStatsManager` por UID. Cuando hay exclusión de redes sociales activa, se ignora el contador global `TrafficStats` (ya que en Android 7+ `getUidRxBytes` devuelve `-1` para otras apps y terminaría descontando redes ilimitadas); además soporta apps clonadas / Dual Messenger (`uid % 100_000`). Cuando no hay exclusiones sociales activas, `TrafficStats` complementa el consumo instantáneo.
   - **Reconciliación de tráfico de sistema:** distribuye proporcionalmente el tráfico no atribuido a UIDs (`querySummaryForDevice` vs. `queryDetails`).
   - **Auto-calibración empírica (EMA):** aprende un factor acotado (`0.90–1.25×`) entre sincronizaciones consecutivas de Mi Telcel (visible y reiniciable en Ajustes).
-  - **Exclusión inteligente de tráfico ilimitado:** redes sociales configurables por app (WhatsApp, Facebook, Messenger, Instagram, X, Snapchat) y ventanas de **Internet por tiempo ilimitado** detectadas en SMS importados.
+  - **Exclusión inteligente de tráfico ilimitado:** redes sociales configurables por app (WhatsApp, Facebook, Messenger, Instagram / Lite, X / Lite, Snapchat) y ventanas de **Internet por tiempo ilimitado** detectadas en SMS importados.
 - **App principal limpia:**
   - Pantalla principal enfocada en tarjeta resumen, 2 acciones (`Sync Mi Telcel`, `Calibrar`) y consumo por app.
   - Configuraciones ocasionales agrupadas en un `BottomSheet` de **Ajustes** (`sheet_settings.xml`): presets de recarga, Doble de Gigas (2×), redes ilimitadas excluidas, importar texto (SMS/Mi Telcel), `*133#`, añadir widget, ajuste automático y último SMS importado.

@@ -178,4 +178,74 @@ class UsageMathTest {
         )
         assertEquals(1.15f, clampedHigh, 0.001f)
     }
+
+    @Test
+    fun trafficStatsIgnoredWhenExcludedPackagesActiveAndPerUidCountersUnavailable() {
+        val deltaAnchorMissing = UsageMath.computeTrafficStatsCountableDelta(
+            anchorTsMobile = 500L * BYTES_PER_MB,
+            anchorTsExcluded = null,
+            anchorElapsedRt = 10_000L,
+            currentTsMobile = 900L * BYTES_PER_MB,
+            currentTsExcluded = null,
+            currentElapsedRt = 20_000L,
+            hasExcludedPackages = true
+        )
+        assertEquals(null, deltaAnchorMissing)
+
+        val deltaCurrentMissing = UsageMath.computeTrafficStatsCountableDelta(
+            anchorTsMobile = 500L * BYTES_PER_MB,
+            anchorTsExcluded = 100L * BYTES_PER_MB,
+            anchorElapsedRt = 10_000L,
+            currentTsMobile = 900L * BYTES_PER_MB,
+            currentTsExcluded = null,
+            currentElapsedRt = 20_000L,
+            hasExcludedPackages = true
+        )
+        assertEquals(null, deltaCurrentMissing)
+
+        // Huge TrafficStats mobile delta from social apps must NOT override NetworkStatsManager
+        val withSocialExclusions = UsageMath.computeSinceAnchorRawBytes(
+            currentCycleCountable = 1_020L * BYTES_PER_MB,
+            anchorBaselineCountable = 1_000L * BYTES_PER_MB,
+            fallbackRangeCountable = 0L,
+            anchorTsMobile = 500L * BYTES_PER_MB,
+            anchorTsExcluded = null,
+            anchorElapsedRt = 10_000L,
+            currentTsMobile = 1_500L * BYTES_PER_MB,
+            currentTsExcluded = null,
+            currentElapsedRt = 20_000L,
+            hasUnlimitedWindowAfterAnchor = false,
+            hasExcludedPackages = true
+        )
+        assertEquals(20L * BYTES_PER_MB, withSocialExclusions)
+
+        // When no packages are excluded, TrafficStats still accelerates countable tracking
+        val withoutSocialExclusions = UsageMath.computeSinceAnchorRawBytes(
+            currentCycleCountable = 1_000L * BYTES_PER_MB,
+            anchorBaselineCountable = 1_000L * BYTES_PER_MB,
+            fallbackRangeCountable = 0L,
+            anchorTsMobile = 500L * BYTES_PER_MB,
+            anchorTsExcluded = null,
+            anchorElapsedRt = 10_000L,
+            currentTsMobile = 580L * BYTES_PER_MB,
+            currentTsExcluded = null,
+            currentElapsedRt = 20_000L,
+            hasUnlimitedWindowAfterAnchor = false,
+            hasExcludedPackages = false
+        )
+        assertEquals(80L * BYTES_PER_MB, withoutSocialExclusions)
+    }
+
+    @Test
+    fun reconcileUnattributedBytesDoesNotChargeZeroDetailWhenSocialExcluded() {
+        val result = UsageMath.reconcileUnattributedBytes(
+            deviceTotalBytes = 120L * BYTES_PER_MB,
+            countableBytes = 0L,
+            excludedSocialBytes = 0L,
+            excludedTimeBytes = 0L,
+            isUnlimitedNow = false,
+            hasExcludedSocial = true
+        )
+        assertEquals(0L, result)
+    }
 }

@@ -52,6 +52,7 @@ class DataUsageRepository(private val context: Context) {
         val hasUsage = hasUsageStatsPermission()
         val excludeSocialEnabled = prefs.isExcludeUnlimitedSocialEnabled()
         val excludedPackages = prefs.getExcludedPackages()
+        val hasExcludedSocial = excludedPackages.isNotEmpty()
         val calibrationFactor = prefs.getCalibrationFactor()
 
         val unlimitedWindows = prefs.getUnlimitedWindows()
@@ -106,7 +107,8 @@ class DataUsageRepository(private val context: Context) {
                 currentTsMobile = currentTsMobile,
                 currentTsExcluded = currentTsExcluded,
                 currentElapsedRt = elapsedRt,
-                hasUnlimitedWindowAfterAnchor = hasUnlimitedAfterAnchor
+                hasUnlimitedWindowAfterAnchor = hasUnlimitedAfterAnchor,
+                hasExcludedPackages = hasExcludedSocial
             )
         } else {
             0L
@@ -135,7 +137,8 @@ class DataUsageRepository(private val context: Context) {
                 anchorElapsedRt = plan.anchorElapsedRealtimeMs,
                 currentTsMobile = currentTsMobile,
                 currentTsExcluded = currentTsExcluded,
-                currentElapsedRt = elapsedRt
+                currentElapsedRt = elapsedRt,
+                hasExcludedPackages = hasExcludedSocial
             ) ?: 0L
             maxOf(todayNsmCountable, UsageMath.applyCalibrationFactor(tsTodayDelta, calibrationFactor))
         } else {
@@ -422,6 +425,53 @@ class DataUsageRepository(private val context: Context) {
             return SinglePassResult.EMPTY
         }
 
+        if (unlimitedWindows.isEmpty()) {
+            // Supplement queryDetails with querySummary so fresh per-UID countable traffic updates faster
+            val summaryCycle = querySummaryTotalsBySocial(
+                statsManager = statsManager,
+                pm = pm,
+                startMs = cycleStartMs,
+                endMs = endMs,
+                excludedPackages = excludedPackages,
+                uidExcludedCache = uidExcludedCache
+            )
+            for ((uid, bytes) in summaryCycle.countableByUid) {
+                countableByUid[uid] = maxOf(countableByUid[uid] ?: 0L, bytes)
+            }
+            for ((uid, bytes) in summaryCycle.socialByUid) {
+                socialByUid[uid] = maxOf(socialByUid[uid] ?: 0L, bytes)
+            }
+
+            if (endMs > safeTodayStart) {
+                val summaryToday = querySummaryTotalsBySocial(
+                    statsManager = statsManager,
+                    pm = pm,
+                    startMs = safeTodayStart,
+                    endMs = endMs,
+                    excludedPackages = excludedPackages,
+                    uidExcludedCache = uidExcludedCache
+                )
+                todayCountableRaw = maxOf(todayCountableRaw, summaryToday.countableByUid.values.sum())
+                todaySocialRaw = maxOf(todaySocialRaw, summaryToday.socialByUid.values.sum())
+            }
+
+            if (safeAnchorStart != null && endMs > safeAnchorStart) {
+                val summaryAnchor = querySummaryTotalsBySocial(
+                    statsManager = statsManager,
+                    pm = pm,
+                    startMs = safeAnchorStart,
+                    endMs = endMs,
+                    excludedPackages = excludedPackages,
+                    uidExcludedCache = uidExcludedCache
+                )
+                fallbackAnchorCountable = maxOf(
+                    fallbackAnchorCountable,
+                    summaryAnchor.countableByUid.values.sum()
+                )
+            }
+        }
+
+        val hasExcludedSocial = excludedPackages.isNotEmpty()
         val cycleCountableRaw = countableByUid.values.sum()
         val cycleSocialRaw = socialByUid.values.sum()
 
@@ -437,7 +487,8 @@ class DataUsageRepository(private val context: Context) {
             countableBytes = cycleCountableRaw,
             excludedSocialBytes = cycleSocialRaw,
             excludedTimeBytes = cycleExcludedTime,
-            isUnlimitedNow = isUnlimitedActiveNow
+            isUnlimitedNow = isUnlimitedActiveNow,
+            hasExcludedSocial = hasExcludedSocial
         )
 
         val todayCountableReconciled = UsageMath.reconcileUnattributedBytes(
@@ -445,7 +496,8 @@ class DataUsageRepository(private val context: Context) {
             countableBytes = todayCountableRaw,
             excludedSocialBytes = todaySocialRaw,
             excludedTimeBytes = todayExcludedTime,
-            isUnlimitedNow = isUnlimitedActiveNow
+            isUnlimitedNow = isUnlimitedActiveNow,
+            hasExcludedSocial = hasExcludedSocial
         )
 
         val allUids = (countableByUid.keys + socialByUid.keys)
@@ -542,6 +594,62 @@ class DataUsageRepository(private val context: Context) {
         return total
     }
 
+    private data class SummaryTotals(
+        val countableByUid: Map<Int, Long>,
+        val socialByUid: Map<Int, Long>
+    )
+
+    @Suppress("DEPRECATION")
+    private fun querySummaryTotalsBySocial(
+        statsManager: NetworkStatsManager,
+        pm: PackageManager,
+        startMs: Long,
+        endMs: Long,
+        excludedPackages: Set<String>,
+        uidExcludedCache: HashMap<Int, Boolean>
+    ): SummaryTotals {
+        if (endMs <= startMs) return SummaryTotals(emptyMap(), emptyMap())
+        val countable = HashMap<Int, Long>()
+        val social = HashMap<Int, Long>()
+        var stats: NetworkStats? = null
+        try {
+            stats = statsManager.querySummary(
+                ConnectivityManager.TYPE_MOBILE,
+                null,
+                startMs,
+                endMs
+            )
+            val bucket = NetworkStats.Bucket()
+            while (stats.hasNextBucket()) {
+                stats.getNextBucket(bucket)
+                val total = bucket.rxBytes + bucket.txBytes
+                if (total <= 0L) continue
+                val uid = bucket.uid
+                val isSocial = uidExcludedCache.getOrPut(uid) {
+                    isUidExcludedSocial(pm, uid, excludedPackages)
+                }
+                val target = if (isSocial) social else countable
+                target[uid] = (target[uid] ?: 0L) + total
+            }
+        } catch (_: Exception) {
+            return SummaryTotals(emptyMap(), emptyMap())
+        } finally {
+            stats?.close()
+        }
+        return SummaryTotals(countable, social)
+    }
+
+    private fun getPackagesForUidCompat(pm: PackageManager, uid: Int): Array<String>? {
+        val direct = pm.getPackagesForUid(uid)
+        if (!direct.isNullOrEmpty()) return direct
+        // Handle multi-user / Samsung Dual Messenger UIDs (e.g. 9510xxx)
+        return if (uid >= MULTI_USER_UID_RANGE) {
+            pm.getPackagesForUid(uid % MULTI_USER_UID_RANGE)
+        } else {
+            null
+        }
+    }
+
     private fun isUidExcludedSocial(
         pm: PackageManager,
         uid: Int,
@@ -549,7 +657,7 @@ class DataUsageRepository(private val context: Context) {
     ): Boolean {
         if (excludedPackages.isEmpty()) return false
         if (uid <= 0 || uid == Process.SYSTEM_UID) return false
-        val pkgs = pm.getPackagesForUid(uid) ?: return false
+        val pkgs = getPackagesForUidCompat(pm, uid) ?: return false
         return pkgs.any { it in excludedPackages }
     }
 
@@ -559,7 +667,7 @@ class DataUsageRepository(private val context: Context) {
             NetworkStats.Bucket.UID_REMOVED -> "android.removed" to "Apps desinstaladas"
             Process.SYSTEM_UID -> "android.system" to "Sistema Android"
             else -> {
-                val primaryPkg = pm.getPackagesForUid(uid)?.firstOrNull() ?: "uid.$uid"
+                val primaryPkg = getPackagesForUidCompat(pm, uid)?.firstOrNull() ?: "uid.$uid"
                 val label = try {
                     val info = pm.getApplicationInfo(primaryPkg, 0)
                     pm.getApplicationLabel(info).toString()
@@ -572,6 +680,7 @@ class DataUsageRepository(private val context: Context) {
     }
 
     companion object {
+        private const val MULTI_USER_UID_RANGE = 100_000
         fun formatBytes(bytes: Long): String {
             val safe = bytes.coerceAtLeast(0L)
             return when {

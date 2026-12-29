@@ -13,7 +13,8 @@ object UsageMath {
         countableBytes: Long,
         excludedSocialBytes: Long,
         excludedTimeBytes: Long,
-        isUnlimitedNow: Boolean
+        isUnlimitedNow: Boolean,
+        hasExcludedSocial: Boolean = false
     ): Long {
         val safeCountable = countableBytes.coerceAtLeast(0L)
         val safeSocial = excludedSocialBytes.coerceAtLeast(0L)
@@ -25,7 +26,7 @@ object UsageMath {
         return if (detailTotal > 0L) {
             val share = (unattributed.toDouble() * safeCountable.toDouble() / detailTotal.toDouble()).roundToLong()
             safeCountable + share
-        } else if (!isUnlimitedNow) {
+        } else if (!isUnlimitedNow && !hasExcludedSocial) {
             safeCountable + unattributed
         } else {
             safeCountable
@@ -38,7 +39,8 @@ object UsageMath {
         anchorElapsedRt: Long?,
         currentTsMobile: Long?,
         currentTsExcluded: Long?,
-        currentElapsedRt: Long
+        currentElapsedRt: Long,
+        hasExcludedPackages: Boolean = false
     ): Long? {
         val rebooted = anchorElapsedRt == null ||
             currentElapsedRt < anchorElapsedRt ||
@@ -46,6 +48,11 @@ object UsageMath {
             anchorTsMobile == null ||
             currentTsMobile < anchorTsMobile
         if (rebooted) return null
+
+        // Per-UID TrafficStats returns UNSUPPORTED (-1) on Android 7+; never treat missing excluded counters as 0
+        if (hasExcludedPackages && (anchorTsExcluded == null || currentTsExcluded == null)) {
+            return null
+        }
 
         val tsMobileDelta = (currentTsMobile!! - anchorTsMobile!!).coerceAtLeast(0L)
         val tsExclDelta = if (
@@ -70,7 +77,8 @@ object UsageMath {
         currentTsMobile: Long?,
         currentTsExcluded: Long?,
         currentElapsedRt: Long,
-        hasUnlimitedWindowAfterAnchor: Boolean
+        hasUnlimitedWindowAfterAnchor: Boolean,
+        hasExcludedPackages: Boolean = false
     ): Long {
         if (anchorBaselineCountable == null) {
             return fallbackRangeCountable.coerceAtLeast(0L)
@@ -87,7 +95,8 @@ object UsageMath {
             anchorElapsedRt = anchorElapsedRt,
             currentTsMobile = currentTsMobile,
             currentTsExcluded = currentTsExcluded,
-            currentElapsedRt = currentElapsedRt
+            currentElapsedRt = currentElapsedRt,
+            hasExcludedPackages = hasExcludedPackages
         ) ?: return nsmDelta
 
         return maxOf(nsmDelta, tsCountableDelta)

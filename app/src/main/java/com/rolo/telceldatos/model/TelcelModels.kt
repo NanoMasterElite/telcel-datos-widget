@@ -137,8 +137,8 @@ object TelcelCatalog {
         SocialAppOption("whatsapp", "WhatsApp", listOf("com.whatsapp", "com.whatsapp.w4b")),
         SocialAppOption("facebook", "Facebook", listOf("com.facebook.katana", "com.facebook.lite")),
         SocialAppOption("messenger", "Messenger", listOf("com.facebook.orca", "com.facebook.mlite")),
-        SocialAppOption("instagram", "Instagram", listOf("com.instagram.android")),
-        SocialAppOption("x", "X (Twitter)", listOf("com.twitter.android")),
+        SocialAppOption("instagram", "Instagram", listOf("com.instagram.android", "com.instagram.lite")),
+        SocialAppOption("x", "X (Twitter)", listOf("com.twitter.android", "com.twitter.android.lite")),
         SocialAppOption("snapchat", "Snapchat", listOf("com.snapchat.android"))
     )
 
